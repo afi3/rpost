@@ -721,8 +721,9 @@ fn draw_move_popup(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_import_popup(frame: &mut Frame, app: &App, area: Rect) {
-    let width = (area.width * 9 / 10).clamp(30, 100).min(area.width);
-    let rect = centered_rect(width, 5, area);
+    let width = (area.width * 9 / 10).clamp(40, 110).min(area.width);
+    let height = 12.min(area.height);
+    let rect = centered_rect(width, height, area);
     frame.render_widget(Clear, rect);
 
     let block = Block::bordered().title("Import curl");
@@ -732,11 +733,17 @@ fn draw_import_popup(frame: &mut Frame, app: &App, area: Rect) {
     let Some(dialog) = &app.import_dialog else {
         return;
     };
-    let [input_area, hint_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
-    draw_input_line(frame, input_area, &dialog.input, "", true);
+    let [editor_area, hint_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    frame.render_widget(&dialog.input, editor_area);
+    if editor_area.width > 0 && editor_area.height > 0 {
+        let cursor = dialog.input.screen_cursor();
+        let x = editor_area.x + (cursor.col as u16).min(editor_area.width.saturating_sub(1));
+        let y = editor_area.y + (cursor.row as u16).min(editor_area.height.saturating_sub(1));
+        frame.set_cursor_position((x, y));
+    }
     frame.render_widget(
-        Paragraph::new("Paste satu baris curl · Enter impor · Esc batal")
+        Paragraph::new("Ctrl+S/F5 import · Enter baris baru · Esc batal")
             .style(Style::default().fg(Color::DarkGray)),
         hint_area,
     );
@@ -825,7 +832,7 @@ fn hints(app: &App) -> String {
         return "Tab ganti field · Enter simpan · Esc batal".to_string();
     }
     if app.import_dialog.is_some() {
-        return "Enter impor · Esc batal".to_string();
+        return "Ctrl+S/F5 import · Enter baris baru · Esc batal".to_string();
     }
     if let Some(dialog) = &app.move_dialog {
         return if dialog.creating {

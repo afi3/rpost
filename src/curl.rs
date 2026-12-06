@@ -358,14 +358,12 @@ fn tokenize(input: &str) -> Result<Vec<String>, String> {
             '\\' => match chars.peek() {
                 Some('\n') => {
                     chars.next();
-                    in_token = true;
                 }
                 Some('\r') => {
                     chars.next();
                     if chars.peek() == Some(&'\n') {
                         chars.next();
                     }
-                    in_token = true;
                 }
                 Some(_) => {
                     if let Some(next) = chars.next() {
@@ -545,6 +543,40 @@ mod tests {
     fn rejects_get_with_body() {
         let error = parse("curl -X GET -d a=1 https://x.test").unwrap_err();
         assert!(error.contains("GET dengan body"));
+    }
+
+    #[test]
+    fn imports_httpbin_multiline_json_body() {
+        let command = "curl -X POST \"https://httpbin.org\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"Accept: application/json\" \\\n  -H \"Authorization: Bearer my-test-token-123\" \\\n  -H \"X-Custom-Header: custom-value\" \\\n  -d '{\n    \"userId\": 42,\n    \"title\": \"Sample Request\",\n    \"active\": true\n  }'";
+        let request = parse(command).unwrap();
+
+        assert_eq!(request.method, Method::Post);
+        assert_eq!(request.url, "https://httpbin.org");
+        assert_eq!(request.headers.len(), 4);
+        assert_eq!(header(&request, "content-type"), Some("application/json"));
+        assert_eq!(header(&request, "accept"), Some("application/json"));
+        assert_eq!(
+            header(&request, "authorization"),
+            Some("Bearer my-test-token-123")
+        );
+        assert_eq!(header(&request, "x-custom-header"), Some("custom-value"));
+        assert_eq!(
+            request.body,
+            "{\n    \"userId\": 42,\n    \"title\": \"Sample Request\",\n    \"active\": true\n  }"
+        );
+    }
+
+    #[test]
+    fn imports_multiline_put_command_with_continuations() {
+        let command = "curl -X PUT https://typicode.com \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"id\": 1, \"title\": \"Updated Title\", \"body\": \"New body\", \"userId\": 1}'";
+        let request = parse(command).unwrap();
+        assert_eq!(request.method, Method::Put);
+        assert_eq!(request.url, "https://typicode.com");
+        assert_eq!(header(&request, "content-type"), Some("application/json"));
+        assert_eq!(
+            request.body,
+            r#"{"id": 1, "title": "Updated Title", "body": "New body", "userId": 1}"#
+        );
     }
 
     #[test]

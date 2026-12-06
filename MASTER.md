@@ -288,7 +288,8 @@ Perintah `I` membuka dialog satu baris. `Enter` memanggil `curl::parse`; hasilny
 - `-G/--get` memindahkan data ke params.
 - `-u/--user` → `Authorization: Basic ...` (base64 internal).
 - `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (hanya `name=value`).
-- Kutip tunggal/ganda, escape backslash, line continuation `\`.
+- Kutip tunggal/ganda, escape backslash, line continuation `\` + newline.
+- Dialog import berupa editor multiline: paste mempertahankan newline, termasuk body JSON multi-baris.
 - Flag umum yang diabaikan: `-s`, `-S`, `-L`, `-k`, `-v`, `-i`, `--compressed`, `--http2`.
 - Ditolak dengan pesan: `-F/--form`, `-I/--head`, `-T/--upload-file`, `-K/--config`, data `@file`.
 - Body data tanpa header → `Content-Type: application/x-www-form-urlencoded`.
@@ -330,7 +331,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
 - Footer: status di kiri, hint kunci di kanan.
 - Popup:
   - Simpan: `Name` dan `Group` (dua field), hint `Tab ganti field · Enter simpan · Esc batal`.
-  - Import: satu input curl + hint.
+  - Import: editor multiline curl + hint; `Ctrl+S`/`F5`/`Ctrl+Enter` impor.
   - Pindah group: daftar group + `+ Group baru…`, atau input group baru.
   - Konfirmasi: hapus/timpa, `y`/`n`.
 
@@ -441,7 +442,15 @@ Warna:
 - Group lama dan group baru ditambahkan ke daftar group eksplisit; group lama tetap tampil meskipun menjadi kosong.
 - Seleksi sidebar menyesuaikan filter: item dipilih jika masih terlihat; jika tidak, selection dijepit.
 
-### 7.7 Mouse
+### 7.7 Import curl
+
+- `I` membuka editor multiline berisi perintah curl.
+- Paste mempertahankan newline; line continuation `\` + newline dan body multi-baris diteruskan ke parser.
+- `Ctrl+S` / `F5` / `Ctrl+Enter` mem-parse dan membuat tab `Imported`.
+- `Enter` menambah baris baru; `Esc` batal.
+- Jika parse gagal, pesan error muncul di footer dan editor tetap terbuka.
+
+### 7.8 Mouse
 
 Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 
@@ -462,7 +471,7 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Klik saat pane `Loading` tidak memulai edit; fokus/tab tetap bisa dipindah.
 - Klik pada area edit lain akan meng-commit edit yang sedang aktif lebih dulu.
 
-### 7.8 Group & hapus
+### 7.9 Group & hapus
 
 - Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
 - `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
@@ -534,7 +543,7 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 - `try_init` crossterm: raw mode + alternate screen + panic hook yang merestore terminal.
 - Jika `try_init` gagal, panggil `restore()` sebelum return error.
 - Setelah loop (normal/error), panggil `restore()`.
-- Setelah init: `EnableMouseCapture`; sebelum restore dan pada panic hook: `DisableMouseCapture`.
+- Setelah init: `EnableMouseCapture` + `EnableBracketedPaste`; sebelum restore dan pada panic hook: `DisableBracketedPaste` + `DisableMouseCapture`.
 - Panic hook baru membungkus hook ratatui: matikan mouse capture, lalu panggil hook sebelumnya.
 - Tampilkan kursor hanya saat ada input aktif (`Editing`, `SaveDialog`, `ImportDialog`, `MoveDialog` mode input).
 
@@ -607,7 +616,7 @@ cargo test
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp` |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab |
-| `curl` | `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, `@file`/multipart ditolak |
+| `curl` | `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris dipertahankan, `@file`/multipart ditolak |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response |
 
 ### 10.3 Smoke test PTY
@@ -615,7 +624,7 @@ cargo test
 | Skenario | Ekspektasi |
 |---|---|
 | Startup | `Method`, `URL`, `Collections [All]`, `New request` tampil |
-| Import curl | `I` → paste → Enter → tab `Imported`, method/URL/body terisi |
+| Import curl | `I` → paste → `Ctrl+S` → tab `Imported`, method/URL/behavior terisi |
 | Simpan group | `s` → name → Tab → group → Enter → badge `[Group]` di sidebar |
 | Tab kedua | `n` → URL → `s` → simpan → dua tab request |
 | Filter group | `[`/`]` → title `Collections [<group>]` dan isi berubah |
@@ -625,6 +634,7 @@ cargo test
 | Tutup tab | `x` → tab berkurang, minimal satu tab |
 | Abort/timeout | `Esc` → `Dibatalkan`; endpoint menggantung → `Timeout 30 detik` |
 | Ukuran terminal | 50×15 → pesan minimum |
+| Import multiline | Paste curl httpbin dengan 4 header + body JSON multi-baris → `Ctrl+S` → semua field benar |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
 

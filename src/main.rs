@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use std::io::stdout;
 
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture, EventStream};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    EventStream,
+};
 use crossterm::execute;
 use futures::StreamExt;
 use ratatui::DefaultTerminal;
@@ -36,18 +39,18 @@ async fn main() -> anyhow::Result<()> {
             return Err(anyhow::Error::new(err).context("gagal menginisialisasi terminal"));
         }
     };
-    if let Err(err) = execute!(stdout(), EnableMouseCapture) {
+    if let Err(err) = execute!(stdout(), EnableMouseCapture, EnableBracketedPaste) {
         ratatui::restore();
         return Err(err.into());
     }
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), DisableMouseCapture);
+        let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture);
         previous_hook(info);
     }));
 
     let result = run(&mut terminal, &client, &mut app).await;
-    let _ = execute!(stdout(), DisableMouseCapture);
+    let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture);
     ratatui::restore();
     result
 }

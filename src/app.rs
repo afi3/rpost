@@ -31,7 +31,7 @@ pub struct SaveDialog {
 }
 
 pub struct ImportDialog {
-    pub input: Input,
+    pub input: TextArea<'static>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,7 +535,7 @@ impl App {
                     return;
                 }
                 if self.import_dialog.is_some() {
-                    self.handle_import_dialog(event, key);
+                    self.handle_import_dialog(key);
                     return;
                 }
                 if self.move_dialog.is_some() {
@@ -1055,30 +1055,33 @@ impl App {
         }
     }
 
-    fn handle_import_dialog(&mut self, event: &Event, key: &KeyEvent) {
-        match key.code {
-            KeyCode::Esc => self.import_dialog = None,
-            KeyCode::Enter => {
-                let text = self
-                    .import_dialog
-                    .as_ref()
-                    .map(|dialog| dialog.input.value().to_string())
-                    .unwrap_or_default();
-                match curl::parse(&text) {
-                    Ok(request) => {
-                        self.import_dialog = None;
-                        self.import_request(request);
-                    }
-                    Err(error) => {
-                        self.status = Some(StatusMessage::error(error));
-                    }
+    fn handle_import_dialog(&mut self, key: &KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.import_dialog = None;
+            return;
+        }
+        let import = is_ctrl(key, 's')
+            || key.code == KeyCode::F(5)
+            || (key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::CONTROL));
+        if import {
+            let text = self
+                .import_dialog
+                .as_ref()
+                .map(|dialog| dialog.input.lines().join("\n"))
+                .unwrap_or_default();
+            match curl::parse(&text) {
+                Ok(request) => {
+                    self.import_dialog = None;
+                    self.import_request(request);
+                }
+                Err(error) => {
+                    self.status = Some(StatusMessage::error(error));
                 }
             }
-            _ => {
-                if let Some(dialog) = &mut self.import_dialog {
-                    dialog.input.handle_event(event);
-                }
-            }
+            return;
+        }
+        if let Some(dialog) = &mut self.import_dialog {
+            dialog.input.input(TextInput::from(*key));
         }
     }
 
@@ -1091,7 +1094,7 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.import_dialog {
-            insert_paste(&mut dialog.input, text);
+            dialog.input.insert_str(text);
             return;
         }
         if let Some(dialog) = &mut self.move_dialog {
@@ -1623,9 +1626,11 @@ impl App {
     }
 
     fn open_import(&mut self) {
-        self.import_dialog = Some(ImportDialog {
-            input: Input::default(),
-        });
+        let mut input = TextArea::default();
+        input.set_placeholder_text(
+            "curl -X POST https://api.example.com \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"key\": \"value\"}'",
+        );
+        self.import_dialog = Some(ImportDialog { input });
     }
 
     fn import_request(&mut self, request: ImportedRequest) {
