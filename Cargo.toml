@@ -1,0 +1,21 @@
+[package]
+name = "rpost"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[[bin]]
+name = "rp"
+path = "src/main.rs"
+
+[dependencies]
+ratatui = "0.30.2"
+crossterm = { version = "0.29.0", features = ["event-stream"] }
+ratatui-textarea = "0.9.5"
+tui-input = "0.15.5"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "http2", "json", "gzip"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+futures = "0.3"

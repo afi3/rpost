@@ -1,0 +1,64 @@
+mod app;
+mod http;
+mod model;
+mod storage;
+mod ui;
+
+use std::time::Duration;
+
+use crossterm::event::EventStream;
+use futures::StreamExt;
+use ratatui::DefaultTerminal;
+use reqwest::Client;
+
+use crate::app::App;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let client = http::build_client()?;
+    let store_path = storage::default_path();
+    let loaded = storage::load(&store_path);
+    let mut app = App::new(store_path, loaded.collections, loaded.warning);
+
+    let mut terminal = match ratatui::try_init() {
+        Ok(terminal) => terminal,
+        Err(err) => {
+            ratatui::restore();
+            return Err(anyhow::Error::new(err).context("gagal menginisialisasi terminal"));
+        }
+    };
+    let result = run(&mut terminal, &client, &mut app).await;
+    ratatui::restore();
+    result
+}
+
+async fn run(terminal: &mut DefaultTerminal, client: &Client, app: &mut App) -> anyhow::Result<()> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let mut events = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+
+    loop {
+        if app.is_editing() {
+            terminal.show_cursor()?;
+        } else {
+            terminal.hide_cursor()?;
+        }
+        terminal.draw(|frame| ui::draw(frame, app))?;
+
+        tokio::select! {
+            maybe_event = events.next() => match maybe_event {
+                Some(Ok(event)) => app.handle_event(&event, client, &tx),
+                Some(Err(err)) => return Err(err.into()),
+                None => break,
+            },
+            Some(response) = rx.recv() => app.handle_response(response),
+            _ = tick.tick() => app.tick(),
+        }
+
+        if app.quit {
+            break;
+        }
+    }
+
+    Ok(())
+}

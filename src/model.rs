@@ -1,0 +1,313 @@
+use std::fmt;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    #[default]
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Get => Self::Post,
+            Self::Post => Self::Put,
+            Self::Put => Self::Patch,
+            Self::Patch => Self::Delete,
+            Self::Delete => Self::Get,
+        }
+    }
+
+    pub fn has_body(self) -> bool {
+        matches!(self, Self::Post | Self::Put | Self::Patch)
+    }
+}
+
+impl fmt::Display for Method {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Row {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for Row {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            value: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Collection {
+    pub name: String,
+    pub method: Method,
+    pub url: String,
+    #[serde(default)]
+    pub params: Vec<Row>,
+    #[serde(default)]
+    pub headers: Vec<Row>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Sidebar,
+    Method,
+    Url,
+    Tabs,
+    RequestContent,
+    Response,
+}
+
+impl Focus {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Sidebar => Self::Method,
+            Self::Method => Self::Url,
+            Self::Url => Self::Tabs,
+            Self::Tabs => Self::RequestContent,
+            Self::RequestContent => Self::Response,
+            Self::Response => Self::Sidebar,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Sidebar => Self::Response,
+            Self::Method => Self::Sidebar,
+            Self::Url => Self::Method,
+            Self::Tabs => Self::Url,
+            Self::RequestContent => Self::Tabs,
+            Self::Response => Self::RequestContent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestTab {
+    Params,
+    Headers,
+    Body,
+}
+
+impl RequestTab {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Params => 0,
+            Self::Headers => 1,
+            Self::Body => 2,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Params => Self::Headers,
+            Self::Headers => Self::Body,
+            Self::Body => Self::Params,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Params => Self::Body,
+            Self::Headers => Self::Params,
+            Self::Body => Self::Headers,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Params => "Params",
+            Self::Headers => "Headers",
+            Self::Body => "Body",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Col {
+    Key,
+    Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditTarget {
+    Url,
+    ParamCell { row: usize, col: Col },
+    HeaderCell { row: usize, col: Col },
+    Body,
+    SaveName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmKind {
+    DeleteCollection(usize),
+    OverwriteCollection(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Editing(EditTarget),
+    Loading,
+    Confirm(ConfirmKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusLevel {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatusMessage {
+    pub text: String,
+    pub level: StatusLevel,
+    pub expires_at: Option<Instant>,
+}
+
+impl StatusMessage {
+    const TTL: Duration = Duration::from_secs(3);
+
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            level: StatusLevel::Info,
+            expires_at: Some(Instant::now() + Self::TTL),
+        }
+    }
+
+    pub fn success(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            level: StatusLevel::Success,
+            expires_at: Some(Instant::now() + Self::TTL),
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            level: StatusLevel::Error,
+            expires_at: None,
+        }
+    }
+
+    pub fn is_expired(&self) -> bool {
+        self.expires_at.is_some_and(|at| Instant::now() >= at)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ResponseData {
+    pub status: Option<u16>,
+    pub duration_ms: u128,
+    pub size_bytes: usize,
+    pub truncated: bool,
+    pub rendered: String,
+    pub is_json: bool,
+    pub is_binary: bool,
+    pub error: Option<String>,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_cycles_through_all_variants() {
+        let expected = [
+            Method::Get,
+            Method::Post,
+            Method::Put,
+            Method::Patch,
+            Method::Delete,
+        ];
+        let mut method = Method::Get;
+        let mut seen = Vec::new();
+        for _ in 0..expected.len() {
+            seen.push(method);
+            method = method.next();
+        }
+        assert_eq!(seen, expected);
+        assert_eq!(method, Method::Get);
+    }
+
+    #[test]
+    fn focus_cycles_forward_and_back() {
+        let mut focus = Focus::Sidebar;
+        for _ in 0..6 {
+            focus = focus.next();
+        }
+        assert_eq!(focus, Focus::Sidebar);
+        for _ in 0..6 {
+            focus = focus.prev();
+        }
+        assert_eq!(focus, Focus::Sidebar);
+    }
+
+    #[test]
+    fn tabs_cycle_both_directions() {
+        assert_eq!(RequestTab::Params.next(), RequestTab::Headers);
+        assert_eq!(RequestTab::Params.prev(), RequestTab::Body);
+        assert_eq!(RequestTab::Body.next(), RequestTab::Params);
+    }
+
+    #[test]
+    fn status_ttl_expires() {
+        let message = StatusMessage::info("ok");
+        assert!(!message.is_expired());
+        let error = StatusMessage::error("bad");
+        assert!(!error.is_expired());
+        let expired = StatusMessage {
+            text: "old".to_string(),
+            level: StatusLevel::Info,
+            expires_at: Some(Instant::now() - Duration::from_secs(1)),
+        };
+        assert!(expired.is_expired());
+    }
+}

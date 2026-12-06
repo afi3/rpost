@@ -1,0 +1,349 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Collection, now_ms};
+
+const FILE_NAME: &str = "collections.json";
+const VERSION: u32 = 1;
+
+#[derive(Serialize)]
+struct StoreRef<'a> {
+    version: u32,
+    collections: &'a [Collection],
+}
+
+#[derive(Deserialize)]
+struct RawStore {
+    version: u32,
+    #[serde(default)]
+    collections: Vec<serde_json::Value>,
+}
+
+pub struct LoadedStore {
+    pub collections: Vec<Collection>,
+    pub warning: Option<String>,
+}
+
+pub fn default_path() -> PathBuf {
+    let rp_config = std::env::var("RP_CONFIG").ok();
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    resolve_path(rp_config.as_deref(), xdg.as_deref(), home.as_deref())
+}
+
+pub fn resolve_path(rp_config: Option<&str>, xdg: Option<&str>, home: Option<&str>) -> PathBuf {
+    if let Some(value) = rp_config.filter(|value| !value.is_empty()) {
+        return PathBuf::from(value);
+    }
+    if let Some(value) = xdg.filter(|value| !value.is_empty()) {
+        return PathBuf::from(value).join("rpost").join(FILE_NAME);
+    }
+    if let Some(value) = home.filter(|value| !value.is_empty()) {
+        return PathBuf::from(value)
+            .join(".config")
+            .join("rpost")
+            .join(FILE_NAME);
+    }
+    PathBuf::from(FILE_NAME)
+}
+
+pub fn load(path: &Path) -> LoadedStore {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedStore {
+                collections: Vec::new(),
+                warning: None,
+            };
+        }
+        Err(err) => {
+            return LoadedStore {
+                collections: Vec::new(),
+                warning: Some(format!("Gagal membaca {}: {err}", path.display())),
+            };
+        }
+    };
+
+    let raw = match serde_json::from_str::<RawStore>(&text) {
+        Ok(raw) if raw.version == VERSION => raw,
+        Ok(raw) => {
+            return corrupt(
+                path,
+                format!("Versi koleksi {} tidak didukung", raw.version),
+            );
+        }
+        Err(err) => return corrupt(path, format!("File koleksi tidak valid: {err}")),
+    };
+
+    let (collections, skipped) = decode(raw.collections);
+    let warning = (skipped > 0).then(|| format!("{skipped} koleksi dilewati karena tidak valid"));
+    LoadedStore {
+        collections,
+        warning,
+    }
+}
+
+pub fn save(path: &Path, collections: &[Collection]) -> Result<()> {
+    let cleaned: Vec<Collection> = collections.iter().map(clean_collection).collect();
+    let data = serde_json::to_vec_pretty(&StoreRef {
+        version: VERSION,
+        collections: &cleaned,
+    })
+    .context("gagal serialisasi koleksi")?;
+
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("gagal membuat direktori {}", parent.display()))?;
+    }
+
+    let tmp = tmp_path(path);
+    let result = (|| -> Result<()> {
+        let mut file =
+            fs::File::create(&tmp).with_context(|| format!("gagal membuat {}", tmp.display()))?;
+        file.write_all(&data)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path).with_context(|| {
+            format!("gagal memindahkan {} ke {}", tmp.display(), path.display())
+        })?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn corrupt(path: &Path, reason: String) -> LoadedStore {
+    let backup = backup_path(path);
+    let warning = match fs::rename(path, &backup) {
+        Ok(()) => format!("{reason}; dibackup ke {}", backup.display()),
+        Err(err) => format!("{reason}; gagal membuat backup: {err}"),
+    };
+    LoadedStore {
+        collections: Vec::new(),
+        warning: Some(warning),
+    }
+}
+
+fn decode(values: Vec<serde_json::Value>) -> (Vec<Collection>, usize) {
+    let mut collections: Vec<Collection> = Vec::new();
+    let mut skipped = 0;
+
+    for value in values {
+        match serde_json::from_value::<Collection>(value) {
+            Ok(mut collection) => {
+                collection.name = collection.name.trim().to_string();
+                if collection.name.is_empty() {
+                    skipped += 1;
+                    continue;
+                }
+                if let Some(existing) = collections
+                    .iter_mut()
+                    .find(|item| item.name == collection.name)
+                {
+                    *existing = collection;
+                } else {
+                    collections.push(collection);
+                }
+            }
+            Err(_) => skipped += 1,
+        }
+    }
+
+    (collections, skipped)
+}
+
+fn clean_collection(collection: &Collection) -> Collection {
+    let mut cleaned = collection.clone();
+    cleaned.params.retain(|row| !row.key.trim().is_empty());
+    cleaned.headers.retain(|row| !row.key.trim().is_empty());
+    cleaned
+}
+
+fn base_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(FILE_NAME)
+}
+
+fn tmp_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}.tmp", base_name(path)))
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}.corrupt-{}", base_name(path), now_ms()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Method, Row};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "rpost-storage-{}-{}-{tag}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn sample(name: &str) -> Collection {
+        Collection {
+            name: name.to_string(),
+            method: Method::Post,
+            url: "https://example.com/api".to_string(),
+            params: vec![Row {
+                key: "page".to_string(),
+                value: "1".to_string(),
+                enabled: true,
+            }],
+            headers: vec![Row {
+                key: "Accept".to_string(),
+                value: "application/json".to_string(),
+                enabled: true,
+            }],
+            body: "{\"a\":1}".to_string(),
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn resolves_paths_in_precedence_order() {
+        assert_eq!(
+            resolve_path(Some("/tmp/rp.json"), Some("/xdg"), Some("/home")),
+            PathBuf::from("/tmp/rp.json")
+        );
+        assert_eq!(
+            resolve_path(Some(""), Some("/xdg"), Some("/home")),
+            PathBuf::from("/xdg").join("rpost").join(FILE_NAME)
+        );
+        assert_eq!(
+            resolve_path(None, None, Some("/home")),
+            PathBuf::from("/home")
+                .join(".config")
+                .join("rpost")
+                .join(FILE_NAME)
+        );
+        assert_eq!(resolve_path(None, None, None), PathBuf::from(FILE_NAME));
+    }
+
+    #[test]
+    fn missing_file_loads_empty_without_warning() {
+        let dir = temp_dir("missing");
+        let loaded = load(&dir.join("nope.json"));
+        assert!(loaded.collections.is_empty());
+        assert!(loaded.warning.is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn roundtrip_drops_empty_key_rows_and_leaves_no_tmp() {
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("collections.json");
+        let mut collection = sample("one");
+        collection.params.push(Row {
+            key: "  ".to_string(),
+            value: "ignored".to_string(),
+            enabled: true,
+        });
+        collection.headers.push(Row {
+            key: String::new(),
+            value: "ignored".to_string(),
+            enabled: true,
+        });
+
+        save(&path, &[collection]).unwrap();
+        assert!(!dir.join("collections.json.tmp").exists());
+
+        let loaded = load(&path);
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.collections.len(), 1);
+        assert_eq!(loaded.collections[0].name, "one");
+        assert_eq!(loaded.collections[0].method, Method::Post);
+        assert_eq!(loaded.collections[0].params.len(), 1);
+        assert_eq!(loaded.collections[0].headers.len(), 1);
+        assert_eq!(loaded.collections[0].body, "{\"a\":1}");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn corrupt_file_is_backed_up_and_replaced_with_empty_list() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join("collections.json");
+        fs::write(&path, "{not json").unwrap();
+
+        let loaded = load(&path);
+        assert!(loaded.collections.is_empty());
+        let warning = loaded.warning.unwrap();
+        assert!(warning.contains("dibackup"));
+
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .any(|name| name.starts_with("collections.json.corrupt-"))
+        );
+        assert!(!path.exists());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unsupported_version_is_treated_as_corrupt() {
+        let dir = temp_dir("version");
+        let path = dir.join("collections.json");
+        fs::write(&path, r#"{"version":2,"collections":[]}"#).unwrap();
+
+        let loaded = load(&path);
+        assert!(loaded.collections.is_empty());
+        assert!(loaded.warning.unwrap().contains("Versi koleksi 2"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn duplicate_names_last_wins_and_invalid_entries_are_skipped() {
+        let dir = temp_dir("decode");
+        let path = dir.join("collections.json");
+        let data = serde_json::json!({
+            "version": 1,
+            "collections": [
+                {"name": "same", "method": "GET", "url": "https://one.example"},
+                {"name": "same", "method": "GET", "url": "https://two.example"},
+                {"name": "bad", "method": "TRACE", "url": "https://three.example"},
+                {"name": "  ", "method": "GET", "url": "https://four.example"}
+            ]
+        });
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+
+        let loaded = load(&path);
+        assert_eq!(loaded.collections.len(), 1);
+        assert_eq!(loaded.collections[0].url, "https://two.example");
+        assert!(loaded.warning.unwrap().contains("2 koleksi dilewati"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_creates_parent_directories() {
+        let dir = temp_dir("nested");
+        let path = dir.join("a").join("b").join("collections.json");
+        save(&path, &[sample("nested")]).unwrap();
+        assert!(path.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+}
