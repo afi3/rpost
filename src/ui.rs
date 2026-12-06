@@ -3,11 +3,11 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Cell, Clear, List, ListItem, Paragraph, Row as TableRow, Table, Tabs, Wrap,
+    Block, Cell, Clear, List, ListItem, ListState, Paragraph, Row as TableRow, Table, Tabs, Wrap,
 };
 use tui_input::Input;
 
-use crate::app::{App, RequestPane};
+use crate::app::{App, HitAreas, RequestPane, SidebarRow, TableHit};
 use crate::model::{
     Col, ConfirmKind, EditTarget, Focus, PaneMode, RequestSection, SaveField, StatusLevel,
 };
@@ -18,6 +18,7 @@ const SIDEBAR_WIDTH: u16 = 28;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    app.hit = HitAreas::default();
     let area = frame.area();
     if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
         let [_, row, _] = Layout::vertical([
@@ -48,13 +49,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Layout::vertical([Constraint::Percentage(45), Constraint::Min(8)]).areas(panes_area);
 
     draw_sidebar(frame, app, sidebar_area);
-    draw_pane_tabs(frame, app, tab_bar_area);
+    let tabs = &app.tabs;
+    let active = app.active_tab;
+    let tick = app.spinner_tick;
+    let hit = &mut app.hit;
+    draw_pane_tabs(frame, tabs, active, tick, hit, tab_bar_area);
     draw_request(frame, app, request_area);
     draw_response(frame, app, response_area);
     draw_footer(frame, app, footer_area);
 
     if app.import_dialog.is_some() {
         draw_import_popup(frame, app, area);
+    }
+    if app.move_dialog.is_some() {
+        draw_move_popup(frame, app, area);
     }
     if app.confirm.is_none() && app.save_dialog.is_some() {
         draw_save_popup(frame, app, area);
@@ -73,48 +81,57 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let visible = app.visible_indices();
-    if visible.is_empty() {
-        let message = if app.collections.is_empty() {
-            "Belum ada koleksi (s untuk simpan)"
-        } else {
-            "Tidak ada koleksi di grup ini"
-        };
+    let rows = app.sidebar_rows();
+    if rows.is_empty() {
         frame.render_widget(
-            Paragraph::new(message).style(Style::default().fg(Color::DarkGray)),
+            Paragraph::new("Belum ada koleksi (s untuk simpan)")
+                .style(Style::default().fg(Color::DarkGray)),
             inner,
         );
         return;
     }
 
-    let show_group = app.group_filter.is_none();
-    let items: Vec<ListItem> = visible
+    let items: Vec<ListItem> = rows
         .iter()
-        .map(|index| {
-            let collection = &app.collections[*index];
-            let method = collection.method.as_str();
-            let name = collection.name.as_str();
-            let url = collection.url.as_str();
-            let group = collection.group.as_str();
-            let mut spans = Vec::new();
-            if show_group {
-                spans.push(Span::styled(
-                    format!("[{group}] "),
-                    Style::default().fg(Color::DarkGray),
-                ));
+        .map(|row| match row {
+            SidebarRow::Group(group) => {
+                let expanded = app.expanded_groups.contains(group);
+                let count = app
+                    .collections
+                    .iter()
+                    .filter(|collection| &collection.group == group)
+                    .count();
+                let marker = if expanded { "▾" } else { "▸" };
+                let style = if count == 0 {
+                    Style::default().fg(Color::DarkGray)
+                } else {
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                };
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{marker} "), style),
+                    Span::styled(group.clone(), style),
+                    Span::styled(format!(" ({count})"), Style::default().fg(Color::DarkGray)),
+                ]))
             }
-            spans.push(Span::styled(
-                format!("{method:<6} "),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::raw(name));
-            spans.push(Span::styled(
-                format!(" — {url}"),
-                Style::default().fg(Color::DarkGray),
-            ));
-            ListItem::new(Line::from(spans))
+            SidebarRow::Collection(index) => {
+                let collection = &app.collections[*index];
+                let method = collection.method.as_str();
+                let name = collection.name.as_str();
+                let url = collection.url.as_str();
+                ListItem::new(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(
+                        format!("{method:<6} "),
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(name),
+                    Span::styled(format!(" — {url}"), Style::default().fg(Color::DarkGray)),
+                ]))
+            }
         })
         .collect();
 
@@ -124,24 +141,71 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             .add_modifier(Modifier::BOLD),
     );
     frame.render_stateful_widget(list, inner, &mut app.sidebar_state);
+
+    let offset = app.sidebar_state.offset();
+    for visible in 0..inner.height as usize {
+        let index = offset + visible;
+        if index >= rows.len() {
+            break;
+        }
+        let rect = Rect {
+            x: inner.x,
+            y: inner.y + visible as u16,
+            width: inner.width,
+            height: 1,
+        };
+        app.hit.sidebar_rows.push((rect, index));
+    }
 }
 
-fn draw_pane_tabs(frame: &mut Frame, app: &App, area: Rect) {
-    let titles: Vec<Line> = app
-        .tabs
+fn push_tab_hits(hit: &mut Vec<(Rect, usize)>, area: Rect, labels: &[String]) {
+    let mut x = area.x;
+    for (index, label) in labels.iter().enumerate() {
+        let width = label.chars().count() as u16;
+        if width == 0 || x >= area.x.saturating_add(area.width) {
+            break;
+        }
+        let visible = width.min(area.x.saturating_add(area.width).saturating_sub(x));
+        hit.push((
+            Rect {
+                x,
+                y: area.y,
+                width: visible,
+                height: 1,
+            },
+            index,
+        ));
+        x = x.saturating_add(width).saturating_add(3);
+    }
+}
+
+fn draw_pane_tabs(
+    frame: &mut Frame,
+    panes: &[RequestPane],
+    active: usize,
+    tick: usize,
+    hit: &mut HitAreas,
+    area: Rect,
+) {
+    let labels: Vec<String> = panes
         .iter()
         .map(|pane| {
             let name = pane.title();
             if matches!(pane.mode, PaneMode::Loading) {
-                Line::from(format!("{} {name}", spinner(app.spinner_tick)))
+                format!("{} {name}", spinner(tick))
             } else {
-                Line::from(name.to_string())
+                name.to_string()
             }
         })
         .collect();
+    let titles: Vec<Line> = labels
+        .iter()
+        .map(|label| Line::from(label.clone()))
+        .collect();
+    push_tab_hits(&mut hit.pane_tabs, area, &labels);
 
     let tabs = Tabs::new(titles)
-        .select(app.active_tab)
+        .select(active)
         .divider(" | ")
         .style(Style::default().fg(Color::DarkGray))
         .highlight_style(
@@ -171,15 +235,25 @@ fn draw_request(frame: &mut Frame, app: &mut App, area: Rect) {
     ])
     .areas(inner);
 
+    let active = app.active_tab;
     let focus = app.focus;
-    draw_method_url(frame, app.pane(), focus, top_area);
-    draw_sections(frame, app.pane(), focus, sections_area);
-    draw_request_content(frame, app.pane_mut(), focus, content_area);
+    let (pane, hit) = (&mut app.tabs[active], &mut app.hit);
+    draw_method_url(frame, pane, hit, focus, top_area);
+    draw_sections(frame, pane, hit, focus, sections_area);
+    draw_request_content(frame, pane, hit, focus, content_area);
 }
 
-fn draw_method_url(frame: &mut Frame, pane: &RequestPane, focus: Focus, area: Rect) {
+fn draw_method_url(
+    frame: &mut Frame,
+    pane: &RequestPane,
+    hit: &mut HitAreas,
+    focus: Focus,
+    area: Rect,
+) {
     let [method_area, url_area] =
         Layout::horizontal([Constraint::Length(11), Constraint::Min(0)]).areas(area);
+    hit.method = method_area;
+    hit.url = url_area;
 
     let method_block = Block::bordered()
         .title("Method")
@@ -235,8 +309,39 @@ fn draw_method_url(frame: &mut Frame, pane: &RequestPane, focus: Focus, area: Re
     }
 }
 
-fn draw_sections(frame: &mut Frame, pane: &RequestPane, focus: Focus, area: Rect) {
-    let tabs = Tabs::new(["Params", "Headers", "Body"])
+fn draw_sections(
+    frame: &mut Frame,
+    pane: &RequestPane,
+    hit: &mut HitAreas,
+    focus: Focus,
+    area: Rect,
+) {
+    let labels = ["Params", "Headers", "Body"];
+    let mut x = area.x;
+    for (index, label) in labels.iter().enumerate() {
+        let width = label.chars().count() as u16;
+        if width == 0 || x >= area.x.saturating_add(area.width) {
+            break;
+        }
+        let visible = width.min(area.x.saturating_add(area.width).saturating_sub(x));
+        let section = match index {
+            0 => RequestSection::Params,
+            1 => RequestSection::Headers,
+            _ => RequestSection::Body,
+        };
+        hit.section_tabs.push((
+            Rect {
+                x,
+                y: area.y,
+                width: visible,
+                height: 1,
+            },
+            section,
+        ));
+        x = x.saturating_add(width).saturating_add(3);
+    }
+
+    let tabs = Tabs::new(labels)
         .select(pane.section.index())
         .divider(" | ")
         .style(if focus == Focus::Sections {
@@ -248,7 +353,13 @@ fn draw_sections(frame: &mut Frame, pane: &RequestPane, focus: Focus, area: Rect
     frame.render_widget(tabs, area);
 }
 
-fn draw_request_content(frame: &mut Frame, pane: &mut RequestPane, focus: Focus, area: Rect) {
+fn draw_request_content(
+    frame: &mut Frame,
+    pane: &mut RequestPane,
+    hit: &mut HitAreas,
+    focus: Focus,
+    area: Rect,
+) {
     let focused = focus == Focus::RequestContent;
     let block = Block::bordered()
         .title(pane.section.title())
@@ -258,13 +369,19 @@ fn draw_request_content(frame: &mut Frame, pane: &mut RequestPane, focus: Focus,
 
     match pane.section {
         RequestSection::Params | RequestSection::Headers => {
-            draw_table(frame, pane, inner, pane.section);
+            draw_table(frame, pane, hit, inner, pane.section);
         }
-        RequestSection::Body => draw_body(frame, pane, inner),
+        RequestSection::Body => draw_body(frame, pane, hit, inner),
     }
 }
 
-fn draw_table(frame: &mut Frame, pane: &mut RequestPane, area: Rect, section: RequestSection) {
+fn draw_table(
+    frame: &mut Frame,
+    pane: &mut RequestPane,
+    hit: &mut HitAreas,
+    area: Rect,
+    section: RequestSection,
+) {
     let editing = match &pane.mode {
         PaneMode::Editing(EditTarget::ParamCell { row, col })
             if section == RequestSection::Params =>
@@ -343,6 +460,29 @@ fn draw_table(frame: &mut Frame, pane: &mut RequestPane, area: Rect, section: Re
         .row_highlight_style(Style::default().bg(Color::DarkGray));
 
         frame.render_stateful_widget(table, table_area, state);
+
+        let offset = state.offset();
+        let symbol_width = 2;
+        let inner = Rect {
+            x: table_area.x.saturating_add(symbol_width),
+            y: table_area.y,
+            width: table_area.width.saturating_sub(symbol_width),
+            height: table_area.height,
+        };
+        let columns = Layout::horizontal([
+            Constraint::Length(3),
+            Constraint::Percentage(40),
+            Constraint::Min(0),
+        ])
+        .split(inner);
+        hit.table = Some(TableHit {
+            area: table_area,
+            section,
+            rows: rows.len(),
+            offset,
+            col_x: [columns[0].x, columns[1].x, columns[2].x],
+            header_height: 1,
+        });
     }
 
     if let Some(editor_area) = editor_area {
@@ -355,7 +495,8 @@ fn draw_table(frame: &mut Frame, pane: &mut RequestPane, area: Rect, section: Re
     }
 }
 
-fn draw_body(frame: &mut Frame, pane: &mut RequestPane, area: Rect) {
+fn draw_body(frame: &mut Frame, pane: &mut RequestPane, hit: &mut HitAreas, area: Rect) {
+    hit.body = area;
     if matches!(pane.mode, PaneMode::Editing(EditTarget::Body)) {
         frame.render_widget(&pane.body, area);
         if area.width > 0 && area.height > 0 {
@@ -385,6 +526,7 @@ fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, area);
 
     let spinner_tick = app.spinner_tick;
+    app.hit.response = area;
     let pane = app.pane_mut();
     let [meta_area, body_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
@@ -505,6 +647,79 @@ fn draw_save_popup(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+fn draw_move_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(dialog) = &app.move_dialog else {
+        return;
+    };
+    let name = app
+        .collections
+        .get(dialog.collection)
+        .map_or("?", |collection| collection.name.as_str());
+    let current = app
+        .collections
+        .get(dialog.collection)
+        .map_or("", |collection| collection.group.as_str());
+
+    let width = (area.width * 3 / 5).clamp(30, 54).min(area.width);
+    let height = if dialog.creating {
+        5
+    } else {
+        (dialog.options.len() as u16 + 4).clamp(6, 14)
+    }
+    .min(area.height);
+    let rect = centered_rect(width, height, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title(format!("Pindah '{name}'"));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    if dialog.creating {
+        let [input_area, hint_area] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        draw_input_line(frame, input_area, &dialog.input, "Group: ", true);
+        frame.render_widget(
+            Paragraph::new("Enter pindah · Esc kembali")
+                .style(Style::default().fg(Color::DarkGray)),
+            hint_area,
+        );
+        return;
+    }
+
+    let [list_area, hint_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+
+    let mut items: Vec<ListItem> = dialog
+        .options
+        .iter()
+        .map(|group| {
+            if group == current {
+                ListItem::new(format!("{group}  (sekarang)"))
+            } else {
+                ListItem::new(group.clone())
+            }
+        })
+        .collect();
+    items.push(ListItem::new(Span::styled(
+        "+ Group baru…",
+        Style::default().fg(Color::Cyan),
+    )));
+
+    let mut state = ListState::default();
+    state.select(Some(dialog.selected.min(items.len().saturating_sub(1))));
+    let list = List::new(items).highlight_symbol("> ").highlight_style(
+        Style::default()
+            .bg(Color::DarkGray)
+            .add_modifier(Modifier::BOLD),
+    );
+    frame.render_stateful_widget(list, list_area, &mut state);
+    frame.render_widget(
+        Paragraph::new("↑/↓ pilih · Enter pindah · n group baru · Esc")
+            .style(Style::default().fg(Color::DarkGray)),
+        hint_area,
+    );
+}
+
 fn draw_import_popup(frame: &mut Frame, app: &App, area: Rect) {
     let width = (area.width * 9 / 10).clamp(30, 100).min(area.width);
     let rect = centered_rect(width, 5, area);
@@ -612,6 +827,13 @@ fn hints(app: &App) -> String {
     if app.import_dialog.is_some() {
         return "Enter impor · Esc batal".to_string();
     }
+    if let Some(dialog) = &app.move_dialog {
+        return if dialog.creating {
+            "Enter pindah · Esc kembali".to_string()
+        } else {
+            "↑/↓ pilih · Enter pindah · n baru · Esc".to_string()
+        };
+    }
     if app.confirm.is_some() {
         return "y konfirmasi · n batal".to_string();
     }
@@ -623,7 +845,7 @@ fn hints(app: &App) -> String {
         PaneMode::Editing(_) => "Esc simpan · Tab berikutnya · Ctrl+S kirim".to_string(),
         PaneMode::Loading => "Esc batalkan".to_string(),
         PaneMode::Normal => match app.focus {
-            Focus::Sidebar => "Enter buka · d hapus · [/] grup · n tab · I import".to_string(),
+            Focus::Sidebar => "Enter buka/lipat · ←/→ · g pindah · d hapus".to_string(),
             Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
             Focus::Url => "i edit · m method · Ctrl+S kirim".to_string(),
             Focus::Sections => "←/→ pilih bagian · Enter konten".to_string(),
@@ -673,11 +895,34 @@ fn format_size(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::App;
-    use crate::model::ResponseData;
+    use crate::app::{App, MoveDialog};
+    use crate::model::{Collection, EditTarget, Focus, Method, PaneMode, ResponseData, Row};
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::path::PathBuf;
+
+    fn click(app: &mut App, column: u16, row: u16) {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    fn scroll(app: &mut App, column: u16, row: u16, up: bool) {
+        app.handle_mouse(MouseEvent {
+            kind: if up {
+                MouseEventKind::ScrollUp
+            } else {
+                MouseEventKind::ScrollDown
+            },
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
 
     fn render_text(app: &mut App, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
@@ -719,7 +964,12 @@ mod tests {
 
     #[test]
     fn renders_error_meta_and_body() {
-        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
         app.pane_mut().response = Some(ResponseData {
             status: None,
             duration_ms: 30001,
@@ -735,7 +985,12 @@ mod tests {
 
     #[test]
     fn renders_url_label_and_placeholder() {
-        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
         let text = render_text(&mut app, 120, 30);
         assert!(text.contains("URL"));
         assert!(text.contains("https://api.example.com/..."));
@@ -743,15 +998,192 @@ mod tests {
 
     #[test]
     fn renders_minimum_size_message() {
-        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
         let text = render_text(&mut app, 50, 15);
         assert!(text.contains("Terminal terlalu kecil"));
         assert!(!text.contains("Collections"));
     }
 
     #[test]
+    fn mouse_click_url_starts_editing() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        render_text(&mut app, 120, 34);
+
+        let rect = app.hit.url;
+        click(&mut app, rect.x + 2, rect.y + 1);
+        assert_eq!(app.focus, Focus::Url);
+        assert_eq!(app.pane().mode, PaneMode::Editing(EditTarget::Url));
+    }
+
+    #[test]
+    fn mouse_click_switches_request_tab() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.new_tab();
+        render_text(&mut app, 120, 34);
+
+        let (rect, _) = app.hit.pane_tabs[1];
+        click(&mut app, rect.x + 1, rect.y);
+        assert_eq!(app.active_tab, 1);
+    }
+
+    #[test]
+    fn mouse_click_collapses_group() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![Collection {
+                name: "one".to_string(),
+                group: "Demo".to_string(),
+                method: Method::Get,
+                url: "https://example.com".to_string(),
+                params: Vec::new(),
+                headers: Vec::new(),
+                body: String::new(),
+                updated_at: 0,
+            }],
+            Vec::new(),
+            None,
+        );
+        render_text(&mut app, 120, 34);
+
+        let rows = app.sidebar_rows();
+        let index = rows
+            .iter()
+            .position(|row| row == &SidebarRow::Group("Demo".to_string()))
+            .unwrap();
+        let (rect, _) = *app
+            .hit
+            .sidebar_rows
+            .iter()
+            .find(|(_, row)| *row == index)
+            .unwrap();
+        click(&mut app, rect.x + 1, rect.y);
+        assert!(!app.sidebar_rows().contains(&SidebarRow::Collection(0)));
+    }
+
+    #[test]
+    fn mouse_click_table_cell_starts_editing() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.pane_mut().params = vec![Row::default()];
+        render_text(&mut app, 120, 34);
+
+        let table = app.hit.table.clone().expect("table hit");
+        let row = table.area.y + table.header_height;
+        click(&mut app, table.col_x[1] + 1, row);
+        assert_eq!(
+            app.pane().mode,
+            PaneMode::Editing(EditTarget::ParamCell {
+                row: 0,
+                col: crate::model::Col::Key
+            })
+        );
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_response() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.pane_mut().response = Some(ResponseData {
+            rendered: (0..50)
+                .map(|index| index.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ..ResponseData::default()
+        });
+        render_text(&mut app, 120, 34);
+
+        let rect = app.hit.response;
+        scroll(&mut app, rect.x + 2, rect.y + 2, false);
+        assert!(app.pane().response_scroll > 0);
+    }
+
+    #[test]
+    fn renders_collection_tree_with_empty_group() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![Collection {
+                name: "one".to_string(),
+                group: "Demo".to_string(),
+                method: Method::Get,
+                url: "https://example.com".to_string(),
+                params: Vec::new(),
+                headers: Vec::new(),
+                body: String::new(),
+                updated_at: 0,
+            }],
+            vec!["Empty".to_string()],
+            None,
+        );
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Demo"));
+        assert!(text.contains("Empty"));
+        assert!(text.contains("(0)"));
+        assert!(text.contains("▾"));
+    }
+
+    #[test]
+    fn renders_move_group_dialog() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![Collection {
+                name: "one".to_string(),
+                group: "Demo".to_string(),
+                method: Method::Get,
+                url: "https://example.com".to_string(),
+                params: Vec::new(),
+                headers: Vec::new(),
+                body: String::new(),
+                updated_at: 0,
+            }],
+            Vec::new(),
+            None,
+        );
+        app.move_dialog = Some(MoveDialog {
+            collection: 0,
+            options: vec!["Demo".to_string(), "Other".to_string()],
+            selected: 0,
+            input: Input::default(),
+            creating: false,
+        });
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Pindah 'one'"));
+        assert!(text.contains("(sekarang)"));
+        assert!(text.contains("Group baru"));
+    }
+
+    #[test]
     fn renders_at_minimum_size() {
-        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
         let text = render_text(&mut app, 60, 24);
         assert!(text.contains("Collections [All]"));
         assert!(text.contains("URL"));
@@ -760,7 +1192,12 @@ mod tests {
 
     #[test]
     fn renders_open_request_tabs() {
-        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
         app.new_tab();
         app.pane_mut().current_name = Some("Second".to_string());
         let text = render_text(&mut app, 120, 30);

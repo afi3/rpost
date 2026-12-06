@@ -1,6 +1,10 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use ratatui::widgets::{ListState, TableState};
 use ratatui_textarea::{Input as TextInput, TextArea};
 use reqwest::Client;
@@ -28,6 +32,42 @@ pub struct SaveDialog {
 
 pub struct ImportDialog {
     pub input: Input,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarRow {
+    Group(String),
+    Collection(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct TableHit {
+    pub area: Rect,
+    pub section: RequestSection,
+    pub rows: usize,
+    pub offset: usize,
+    pub col_x: [u16; 3],
+    pub header_height: u16,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HitAreas {
+    pub sidebar_rows: Vec<(Rect, usize)>,
+    pub pane_tabs: Vec<(Rect, usize)>,
+    pub method: Rect,
+    pub url: Rect,
+    pub section_tabs: Vec<(Rect, RequestSection)>,
+    pub table: Option<TableHit>,
+    pub body: Rect,
+    pub response: Rect,
+}
+
+pub struct MoveDialog {
+    pub collection: usize,
+    pub options: Vec<String>,
+    pub selected: usize,
+    pub input: Input,
+    pub creating: bool,
 }
 
 pub struct RequestPane {
@@ -398,6 +438,8 @@ pub struct App {
     pub tabs: Vec<RequestPane>,
     pub active_tab: usize,
     pub collections: Vec<Collection>,
+    pub groups: Vec<String>,
+    pub expanded_groups: BTreeSet<String>,
     pub group_filter: Option<String>,
     pub sidebar_state: ListState,
     pub status: Option<StatusMessage>,
@@ -406,35 +448,45 @@ pub struct App {
     pub save_dialog: Option<SaveDialog>,
     pub confirm: Option<ConfirmKind>,
     pub import_dialog: Option<ImportDialog>,
+    pub move_dialog: Option<MoveDialog>,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
+    pub hit: HitAreas,
 }
 
 impl App {
-    pub fn new(store_path: PathBuf, collections: Vec<Collection>, warning: Option<String>) -> Self {
-        let mut sidebar_state = ListState::default();
-        if !collections.is_empty() {
-            *sidebar_state.selected_mut() = Some(0);
-        }
-
-        Self {
+    pub fn new(
+        store_path: PathBuf,
+        collections: Vec<Collection>,
+        groups: Vec<String>,
+        warning: Option<String>,
+    ) -> Self {
+        let groups = normalize_groups(groups, &collections);
+        let expanded_groups = groups.iter().cloned().collect();
+        let mut app = Self {
             focus: Focus::Sidebar,
             tabs: vec![RequestPane::blank(0)],
             active_tab: 0,
             collections,
+            groups,
+            expanded_groups,
             group_filter: None,
-            sidebar_state,
+            sidebar_state: ListState::default(),
             status: warning.map(StatusMessage::error),
             spinner_tick: 0,
             quit: false,
             save_dialog: None,
             confirm: None,
             import_dialog: None,
+            move_dialog: None,
             store_path,
             pending_save: None,
             next_tab_id: 1,
-        }
+            hit: HitAreas::default(),
+        };
+        app.select_first_sidebar_row();
+        app
     }
 
     pub fn pane(&self) -> &RequestPane {
@@ -451,6 +503,10 @@ impl App {
         }
         self.save_dialog.is_some()
             || self.import_dialog.is_some()
+            || self
+                .move_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.creating)
             || matches!(self.pane().mode, PaneMode::Editing(_))
     }
 
@@ -482,6 +538,10 @@ impl App {
                     self.handle_import_dialog(event, key);
                     return;
                 }
+                if self.move_dialog.is_some() {
+                    self.handle_move_dialog(event, key);
+                    return;
+                }
                 match self.pane().mode {
                     PaneMode::Normal => self.handle_normal(key, client, tx),
                     PaneMode::Editing(target) => {
@@ -491,6 +551,7 @@ impl App {
                 }
             }
             Event::Paste(text) => self.handle_paste(text),
+            Event::Mouse(mouse) => self.handle_mouse(*mouse),
             _ => {}
         }
     }
@@ -551,6 +612,178 @@ impl App {
         self.pane_mut().abort_handle = Some(handle.abort_handle());
     }
 
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.confirm.is_some()
+            || self.save_dialog.is_some()
+            || self.import_dialog.is_some()
+            || self.move_dialog.is_some()
+        {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.commit_active_edit();
+                self.handle_click(mouse.column, mouse.row);
+            }
+            MouseEventKind::ScrollUp => self.handle_wheel(mouse.column, mouse.row, -1),
+            MouseEventKind::ScrollDown => self.handle_wheel(mouse.column, mouse.row, 1),
+            _ => {}
+        }
+    }
+
+    fn commit_active_edit(&mut self) {
+        if let PaneMode::Editing(target) = self.pane().mode {
+            self.pane_mut().commit_edit(target);
+            self.pane_mut().mode = PaneMode::Normal;
+        }
+    }
+
+    fn handle_click(&mut self, column: u16, row: u16) {
+        let position = Position { x: column, y: row };
+
+        if let Some((_, index)) = self
+            .hit
+            .sidebar_rows
+            .iter()
+            .find(|(rect, _)| rect.contains(position))
+            .cloned()
+        {
+            *self.sidebar_state.selected_mut() = Some(index);
+            if let Some(tree_row) = self.sidebar_rows().get(index).cloned() {
+                match tree_row {
+                    SidebarRow::Group(group) => self.toggle_group(&group),
+                    SidebarRow::Collection(collection) => self.open_collection(collection),
+                }
+            }
+            return;
+        }
+
+        if let Some((_, index)) = self
+            .hit
+            .pane_tabs
+            .iter()
+            .find(|(rect, _)| rect.contains(position))
+            .cloned()
+        {
+            if index < self.tabs.len() {
+                self.active_tab = index;
+            }
+            return;
+        }
+
+        if self.hit.method.contains(position) {
+            self.focus = Focus::Method;
+            return;
+        }
+
+        if self.hit.url.contains(position) {
+            self.focus = Focus::Url;
+            if !matches!(self.pane().mode, PaneMode::Loading) {
+                self.pane_mut().mode = PaneMode::Editing(EditTarget::Url);
+            }
+            return;
+        }
+
+        if let Some((_, section)) = self
+            .hit
+            .section_tabs
+            .iter()
+            .find(|(rect, _)| rect.contains(position))
+            .cloned()
+        {
+            self.pane_mut().section = section;
+            self.focus = Focus::RequestContent;
+            return;
+        }
+
+        if let Some(table) = self.hit.table.clone()
+            && table.area.contains(position)
+        {
+            {
+                let header_end = table.area.y.saturating_add(table.header_height);
+                if row < header_end {
+                    return;
+                }
+                let relative = (row - header_end) as usize;
+                let index = table.offset + relative;
+                if index >= table.rows {
+                    return;
+                }
+
+                self.pane_mut().section = table.section;
+                self.focus = Focus::RequestContent;
+                if let Some(state) = self.pane_mut().table_state_mut(table.section) {
+                    *state.selected_mut() = Some(index);
+                }
+                if matches!(self.pane().mode, PaneMode::Loading) {
+                    return;
+                }
+
+                let column_index = if column < table.col_x[1] {
+                    0
+                } else if column < table.col_x[2] {
+                    1
+                } else {
+                    2
+                };
+                match column_index {
+                    0 => self.pane_mut().toggle_row(table.section),
+                    1 => self
+                        .pane_mut()
+                        .begin_cell_edit_at(table.section, index, Col::Key),
+                    _ => self
+                        .pane_mut()
+                        .begin_cell_edit_at(table.section, index, Col::Value),
+                }
+                return;
+            }
+        }
+
+        if self.hit.body.contains(position) {
+            self.focus = Focus::RequestContent;
+            if !matches!(self.pane().mode, PaneMode::Loading) {
+                self.pane_mut().mode = PaneMode::Editing(EditTarget::Body);
+            }
+            return;
+        }
+
+        if self.hit.response.contains(position) {
+            self.focus = Focus::Response;
+        }
+    }
+
+    fn handle_wheel(&mut self, column: u16, row: u16, direction: isize) {
+        let position = Position { x: column, y: row };
+
+        if self
+            .hit
+            .sidebar_rows
+            .iter()
+            .any(|(rect, _)| rect.contains(position))
+        {
+            self.move_sidebar(direction);
+            return;
+        }
+
+        if let Some(table) = self.hit.table.clone()
+            && table.area.contains(position)
+        {
+            self.pane_mut().move_table_row(table.section, direction);
+            self.focus = Focus::RequestContent;
+            return;
+        }
+
+        if self.hit.body.contains(position) {
+            self.pane_mut().scroll_body(direction * 3);
+            return;
+        }
+
+        if self.hit.response.contains(position) {
+            self.pane_mut().scroll_response(direction * 3);
+            self.focus = Focus::Response;
+        }
+    }
+
     fn handle_normal(&mut self, key: &KeyEvent, client: &Client, tx: &Sender<(u64, ResponseData)>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -581,8 +814,23 @@ impl App {
             Focus::Sidebar => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => self.move_sidebar(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.move_sidebar(1),
-                KeyCode::Enter => self.open_selected(),
-                KeyCode::Char('d') => self.confirm_delete(),
+                KeyCode::Enter | KeyCode::Char(' ') => self.open_selected(),
+                KeyCode::Left | KeyCode::Char('h') => match self.selected_sidebar_row() {
+                    Some(SidebarRow::Group(group)) => self.collapse_group(&group),
+                    Some(SidebarRow::Collection(index)) => self.select_parent_group(index),
+                    None => {}
+                },
+                KeyCode::Right | KeyCode::Char('l') => {
+                    if let Some(SidebarRow::Group(group)) = self.selected_sidebar_row() {
+                        self.expand_group(&group);
+                    }
+                }
+                KeyCode::Char('d') => {
+                    if let Some(SidebarRow::Collection(index)) = self.selected_sidebar_row() {
+                        self.confirm_delete(index);
+                    }
+                }
+                KeyCode::Char('g') => self.open_move_dialog(),
                 KeyCode::Char('[') => self.cycle_group_filter(-1),
                 KeyCode::Char(']') => self.cycle_group_filter(1),
                 _ => {}
@@ -846,6 +1094,12 @@ impl App {
             insert_paste(&mut dialog.input, text);
             return;
         }
+        if let Some(dialog) = &mut self.move_dialog {
+            if dialog.creating {
+                insert_paste(&mut dialog.input, text);
+            }
+            return;
+        }
 
         let target = match self.pane().mode {
             PaneMode::Editing(target) => Some(target),
@@ -864,6 +1118,251 @@ impl App {
                 pane.body.insert_str(text);
             }
         }
+    }
+
+    pub fn all_groups(&self) -> Vec<String> {
+        normalize_groups(self.groups.clone(), &self.collections)
+    }
+
+    fn visible_groups(&self) -> Vec<String> {
+        self.all_groups()
+            .into_iter()
+            .filter(|group| {
+                self.group_filter
+                    .as_ref()
+                    .is_none_or(|filter| group == filter)
+            })
+            .collect()
+    }
+
+    pub fn sidebar_rows(&self) -> Vec<SidebarRow> {
+        let mut rows = Vec::new();
+        for group in self.visible_groups() {
+            rows.push(SidebarRow::Group(group.clone()));
+            if self.expanded_groups.contains(&group) {
+                for (index, collection) in self.collections.iter().enumerate() {
+                    if collection.group == group {
+                        rows.push(SidebarRow::Collection(index));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    fn selected_sidebar_row(&self) -> Option<SidebarRow> {
+        let index = self.sidebar_state.selected()?;
+        self.sidebar_rows().into_iter().nth(index)
+    }
+
+    fn select_first_sidebar_row(&mut self) {
+        let rows = self.sidebar_rows();
+        if rows.is_empty() {
+            *self.sidebar_state.selected_mut() = None;
+            return;
+        }
+        let index = rows
+            .iter()
+            .position(|row| matches!(row, SidebarRow::Collection(_)))
+            .unwrap_or(0);
+        *self.sidebar_state.selected_mut() = Some(index);
+    }
+
+    fn remember_group(&mut self, group: &str) {
+        let group = group.trim();
+        if group.is_empty() {
+            return;
+        }
+        if !self.groups.iter().any(|existing| existing == group) {
+            self.groups.push(group.to_string());
+            self.groups.sort();
+            self.groups.dedup();
+        }
+        self.expanded_groups.insert(group.to_string());
+    }
+
+    fn toggle_group(&mut self, group: &str) {
+        if !self.expanded_groups.remove(group) {
+            self.expanded_groups.insert(group.to_string());
+        }
+        self.select_group_row(group);
+    }
+
+    fn expand_group(&mut self, group: &str) {
+        self.expanded_groups.insert(group.to_string());
+        self.select_group_row(group);
+    }
+
+    fn collapse_group(&mut self, group: &str) {
+        self.expanded_groups.remove(group);
+        self.select_group_row(group);
+    }
+
+    fn select_group_row(&mut self, group: &str) {
+        let rows = self.sidebar_rows();
+        if let Some(index) = rows
+            .iter()
+            .position(|row| matches!(row, SidebarRow::Group(name) if name == group))
+        {
+            *self.sidebar_state.selected_mut() = Some(index);
+        } else {
+            self.clamp_sidebar();
+        }
+    }
+
+    fn select_parent_group(&mut self, collection: usize) {
+        let Some(item) = self.collections.get(collection) else {
+            return;
+        };
+        let group = item.group.clone();
+        self.select_group_row(&group);
+    }
+
+    fn open_move_dialog(&mut self) {
+        if let Some(SidebarRow::Collection(index)) = self.selected_sidebar_row() {
+            self.open_move_dialog_for(index);
+        }
+    }
+
+    fn open_move_dialog_for(&mut self, collection: usize) {
+        if collection >= self.collections.len() {
+            return;
+        }
+        let options = self.all_groups();
+        let current = self.collections[collection].group.clone();
+        let selected = options
+            .iter()
+            .position(|group| group == &current)
+            .unwrap_or(0);
+        self.move_dialog = Some(MoveDialog {
+            collection,
+            options,
+            selected,
+            input: Input::default(),
+            creating: false,
+        });
+    }
+
+    fn handle_move_dialog(&mut self, event: &Event, key: &KeyEvent) {
+        let creating = self
+            .move_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.creating);
+
+        if creating {
+            match key.code {
+                KeyCode::Esc => {
+                    if let Some(dialog) = &mut self.move_dialog {
+                        dialog.creating = false;
+                    }
+                }
+                KeyCode::Enter => {
+                    let group = self
+                        .move_dialog
+                        .as_ref()
+                        .map(|dialog| dialog.input.value().trim().to_string())
+                        .unwrap_or_default();
+                    self.apply_move_group(group);
+                }
+                _ => {
+                    if let Some(dialog) = &mut self.move_dialog {
+                        dialog.input.handle_event(event);
+                    }
+                }
+            }
+            return;
+        }
+
+        match key.code {
+            KeyCode::Esc => self.move_dialog = None,
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(dialog) = &mut self.move_dialog {
+                    dialog.selected = dialog.selected.saturating_sub(1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(dialog) = &mut self.move_dialog {
+                    dialog.selected = (dialog.selected + 1).min(dialog.options.len());
+                }
+            }
+            KeyCode::Char('n') => {
+                if let Some(dialog) = &mut self.move_dialog {
+                    dialog.creating = true;
+                    dialog.input = Input::default();
+                }
+            }
+            KeyCode::Enter => {
+                let choice = self
+                    .move_dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.options.get(dialog.selected).cloned());
+                if let Some(group) = choice {
+                    self.apply_move_group(group);
+                } else if let Some(dialog) = &mut self.move_dialog {
+                    dialog.creating = true;
+                    dialog.input = Input::default();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_move_group(&mut self, group: String) {
+        let Some(dialog) = self.move_dialog.take() else {
+            return;
+        };
+        let index = dialog.collection;
+        if index >= self.collections.len() {
+            return;
+        }
+
+        let group = group.trim();
+        let group = if group.is_empty() {
+            DEFAULT_GROUP.to_string()
+        } else {
+            group.to_string()
+        };
+        if self.collections[index].group == group {
+            self.status = Some(StatusMessage::info("Group tidak berubah"));
+            return;
+        }
+
+        let name = self.collections[index].name.clone();
+        let old_group = self.collections[index].group.clone();
+        self.remember_group(&old_group);
+        self.remember_group(&group);
+        self.collections[index].group = group.clone();
+        self.collections[index].updated_at = now_ms();
+        for pane in &mut self.tabs {
+            if pane.current_name.as_deref() == Some(name.as_str()) {
+                pane.group = group.clone();
+            }
+        }
+        self.persist(Some(format!("Dipindah: {name} → {group}")));
+        self.select_visible_collection(index);
+    }
+
+    fn select_visible_collection(&mut self, collection: usize) {
+        let Some(item) = self.collections.get(collection) else {
+            return;
+        };
+        let group = item.group.clone();
+        if self
+            .group_filter
+            .as_ref()
+            .is_none_or(|filter| filter == &group)
+        {
+            self.expanded_groups.insert(group);
+            let rows = self.sidebar_rows();
+            if let Some(position) = rows
+                .iter()
+                .position(|row| row == &SidebarRow::Collection(collection))
+            {
+                *self.sidebar_state.selected_mut() = Some(position);
+                return;
+            }
+        }
+        self.clamp_sidebar();
     }
 
     fn open_save(&mut self) {
@@ -928,11 +1427,12 @@ impl App {
         }
 
         self.save_dialog = None;
+        self.remember_group(&group);
         let pane = self.pane_mut();
         pane.current_name = Some(name.clone());
         pane.group = group;
         self.persist(Some(format!("Tersimpan: {name}")));
-        self.select_collection(&name);
+        self.select_collection_by_name(&name);
     }
 
     fn overwrite_confirmed(&mut self) {
@@ -951,11 +1451,12 @@ impl App {
 
         self.save_dialog = None;
         self.confirm = None;
+        self.remember_group(&group);
         let pane = self.pane_mut();
         pane.current_name = Some(name.clone());
         pane.group = group;
         self.persist(Some(format!("Tersimpan: {name}")));
-        self.select_collection(&name);
+        self.select_collection_by_name(&name);
     }
 
     fn apply_confirm(&mut self, kind: ConfirmKind) {
@@ -986,7 +1487,7 @@ impl App {
     }
 
     fn persist(&mut self, success: Option<String>) {
-        match storage::save(&self.store_path, &self.collections) {
+        match storage::save(&self.store_path, &self.collections, &self.groups) {
             Ok(()) => {
                 if let Some(message) = success {
                     self.status = Some(StatusMessage::success(message));
@@ -998,21 +1499,8 @@ impl App {
         }
     }
 
-    pub fn visible_indices(&self) -> Vec<usize> {
-        self.collections
-            .iter()
-            .enumerate()
-            .filter(|(_, collection)| {
-                self.group_filter
-                    .as_ref()
-                    .is_none_or(|group| &collection.group == group)
-            })
-            .map(|(index, _)| index)
-            .collect()
-    }
-
     fn move_sidebar(&mut self, delta: isize) {
-        let len = self.visible_indices().len();
+        let len = self.sidebar_rows().len();
         if len == 0 {
             return;
         }
@@ -1022,7 +1510,7 @@ impl App {
     }
 
     fn clamp_sidebar(&mut self) {
-        let len = self.visible_indices().len();
+        let len = self.sidebar_rows().len();
         if len == 0 {
             *self.sidebar_state.selected_mut() = None;
             return;
@@ -1032,17 +1520,8 @@ impl App {
     }
 
     fn cycle_group_filter(&mut self, delta: isize) {
-        let mut groups: Vec<String> = self
-            .collections
-            .iter()
-            .map(|collection| collection.group.clone())
-            .filter(|group| !group.is_empty())
-            .collect();
-        groups.sort();
-        groups.dedup();
-
         let mut options: Vec<Option<String>> = vec![None];
-        options.extend(groups.into_iter().map(Some));
+        options.extend(self.all_groups().into_iter().map(Some));
 
         let current = options
             .iter()
@@ -1050,23 +1529,45 @@ impl App {
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(options.len() as isize) as usize;
         self.group_filter = options[next].clone();
-        *self.sidebar_state.selected_mut() = (!self.visible_indices().is_empty()).then_some(0);
+        self.select_first_sidebar_row();
     }
 
-    fn select_collection(&mut self, name: &str) {
+    fn select_collection_by_name(&mut self, name: &str) {
         if let Some(index) = self.collections.iter().position(|item| item.name == name) {
-            self.group_filter = None;
-            *self.sidebar_state.selected_mut() = Some(index);
+            self.select_collection(index);
+        }
+    }
+
+    fn select_collection(&mut self, index: usize) {
+        let Some(item) = self.collections.get(index) else {
+            return;
+        };
+        let group = item.group.clone();
+        self.group_filter = None;
+        self.expanded_groups.insert(group);
+        let rows = self.sidebar_rows();
+        if let Some(position) = rows
+            .iter()
+            .position(|row| row == &SidebarRow::Collection(index))
+        {
+            *self.sidebar_state.selected_mut() = Some(position);
+        } else {
+            self.clamp_sidebar();
         }
     }
 
     fn open_selected(&mut self) {
-        let visible = self.visible_indices();
-        let Some(&collection_index) = visible.get(self.sidebar_state.selected().unwrap_or(0))
-        else {
+        match self.selected_sidebar_row() {
+            Some(SidebarRow::Group(group)) => self.toggle_group(&group),
+            Some(SidebarRow::Collection(index)) => self.open_collection(index),
+            None => {}
+        }
+    }
+
+    fn open_collection(&mut self, collection_index: usize) {
+        let Some(collection) = self.collections.get(collection_index).cloned() else {
             return;
         };
-        let collection = self.collections[collection_index].clone();
 
         if let Some(index) = self
             .tabs
@@ -1084,12 +1585,10 @@ impl App {
         self.status = Some(StatusMessage::info(format!("Dibuka: {}", collection.name)));
     }
 
-    fn confirm_delete(&mut self) {
-        let visible = self.visible_indices();
-        let Some(&index) = visible.get(self.sidebar_state.selected().unwrap_or(0)) else {
-            return;
-        };
-        self.confirm = Some(ConfirmKind::DeleteCollection(index));
+    fn confirm_delete(&mut self, index: usize) {
+        if index < self.collections.len() {
+            self.confirm = Some(ConfirmKind::DeleteCollection(index));
+        }
     }
 
     pub fn new_tab(&mut self) {
@@ -1166,6 +1665,21 @@ impl App {
     }
 }
 
+fn normalize_groups(mut groups: Vec<String>, collections: &[Collection]) -> Vec<String> {
+    groups.extend(
+        collections
+            .iter()
+            .map(|collection| collection.group.clone()),
+    );
+    groups.retain(|group| !group.trim().is_empty());
+    for group in &mut groups {
+        *group = group.trim().to_string();
+    }
+    groups.sort();
+    groups.dedup();
+    groups
+}
+
 fn textarea_from_text(text: &str) -> TextArea<'static> {
     let mut textarea = if text.is_empty() {
         TextArea::default()
@@ -1192,7 +1706,31 @@ mod tests {
     use super::*;
 
     fn app() -> App {
-        App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None)
+        App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+    }
+
+    fn visible_collections(app: &App) -> Vec<usize> {
+        app.sidebar_rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                SidebarRow::Collection(index) => Some(index),
+                SidebarRow::Group(_) => None,
+            })
+            .collect()
+    }
+
+    fn select_collection_row(app: &mut App, collection: usize) {
+        let position = app
+            .sidebar_rows()
+            .iter()
+            .position(|row| row == &SidebarRow::Collection(collection))
+            .expect("collection row");
+        *app.sidebar_state.selected_mut() = Some(position);
     }
 
     fn collection(name: &str, group: &str) -> Collection {
@@ -1237,6 +1775,7 @@ mod tests {
         let mut app = App::new(
             PathBuf::from("/tmp/rpost-unused.json"),
             vec![collection("one", "Demo"), collection("two", "Other")],
+            Vec::new(),
             None,
         );
 
@@ -1247,7 +1786,7 @@ mod tests {
         app.open_selected();
         assert_eq!(app.tabs.len(), 2);
 
-        *app.sidebar_state.selected_mut() = Some(1);
+        select_collection_row(&mut app, 1);
         app.open_selected();
         assert_eq!(app.tabs.len(), 3);
         assert_eq!(app.pane().current_name.as_deref(), Some("two"));
@@ -1258,16 +1797,17 @@ mod tests {
         let mut app = App::new(
             PathBuf::from("/tmp/rpost-unused.json"),
             vec![collection("one", "Demo"), collection("two", "Other")],
+            Vec::new(),
             None,
         );
-        assert_eq!(app.visible_indices(), vec![0, 1]);
+        assert_eq!(visible_collections(&app), vec![0, 1]);
 
         app.group_filter = Some("Demo".to_string());
-        assert_eq!(app.visible_indices(), vec![0]);
+        assert_eq!(visible_collections(&app), vec![0]);
 
         app.cycle_group_filter(1);
         assert_eq!(app.group_filter, Some("Other".to_string()));
-        assert_eq!(app.visible_indices(), vec![1]);
+        assert_eq!(visible_collections(&app), vec![1]);
     }
 
     #[test]
@@ -1347,7 +1887,7 @@ mod tests {
     #[test]
     fn saving_writes_group_and_persists() {
         let path = temp_path("group-save");
-        let mut app = App::new(path.clone(), Vec::new(), None);
+        let mut app = App::new(path.clone(), Vec::new(), Vec::new(), None);
         app.focus = Focus::Url;
         app.pane_mut().url = Input::new("https://example.com".to_string());
         app.open_save();
@@ -1371,7 +1911,12 @@ mod tests {
     #[test]
     fn overwrite_requires_confirmation_and_keeps_dialog() {
         let path = temp_path("overwrite-dialog");
-        let mut app = App::new(path.clone(), vec![collection("one", "Demo")], None);
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("one", "Demo")],
+            Vec::new(),
+            None,
+        );
         app.pane_mut().current_name = Some("other".to_string());
         app.open_save();
         if let Some(dialog) = &mut app.save_dialog {
@@ -1401,6 +1946,80 @@ mod tests {
         assert_eq!(app.active_tab, 0);
         app.switch_tab(-1);
         assert_eq!(app.active_tab, 1);
+    }
+
+    #[test]
+    fn moving_collection_from_sidebar_updates_open_tab_and_persists() {
+        let path = temp_path("move-group");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("one", "Demo")],
+            Vec::new(),
+            None,
+        );
+        app.open_collection(0);
+        select_collection_row(&mut app, 0);
+
+        app.open_move_dialog();
+        let dialog = app.move_dialog.as_ref().expect("dialog");
+        assert_eq!(dialog.options, vec!["Demo".to_string()]);
+        assert_eq!(dialog.selected, 0);
+
+        app.apply_move_group("Staging".to_string());
+        assert!(app.move_dialog.is_none());
+        assert_eq!(app.collections[0].group, "Staging");
+        assert_eq!(app.pane().group, "Staging");
+
+        let loaded = crate::storage::load(&path);
+        assert_eq!(loaded.collections[0].group, "Staging");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn moving_out_of_filtered_group_clamps_sidebar_selection() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![collection("one", "Demo"), collection("two", "Other")],
+            Vec::new(),
+            None,
+        );
+        app.group_filter = Some("Demo".to_string());
+        app.open_move_dialog_for(0);
+        app.apply_move_group("Other".to_string());
+
+        assert_eq!(app.collections[0].group, "Other");
+        assert!(visible_collections(&app).is_empty());
+        assert!(app.all_groups().contains(&"Demo".to_string()));
+        assert!(matches!(
+            app.selected_sidebar_row(),
+            Some(SidebarRow::Group(ref group)) if group == "Demo"
+        ));
+    }
+
+    #[test]
+    fn tree_shows_empty_groups_and_collapse_hides_children() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![collection("one", "Demo")],
+            vec!["Empty".to_string()],
+            None,
+        );
+
+        let rows = app.sidebar_rows();
+        assert!(rows.contains(&SidebarRow::Group("Empty".to_string())));
+        assert!(rows.contains(&SidebarRow::Group("Demo".to_string())));
+        assert!(rows.contains(&SidebarRow::Collection(0)));
+
+        let demo = rows
+            .iter()
+            .position(|row| row == &SidebarRow::Group("Demo".to_string()))
+            .unwrap();
+        *app.sidebar_state.selected_mut() = Some(demo);
+        app.open_selected();
+        assert!(!app.sidebar_rows().contains(&SidebarRow::Collection(0)));
+
+        app.open_selected();
+        assert!(app.sidebar_rows().contains(&SidebarRow::Collection(0)));
     }
 
     #[test]

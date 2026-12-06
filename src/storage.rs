@@ -13,6 +13,7 @@ const VERSION: u32 = 1;
 #[derive(Serialize)]
 struct StoreRef<'a> {
     version: u32,
+    groups: &'a [String],
     collections: &'a [Collection],
 }
 
@@ -20,10 +21,13 @@ struct StoreRef<'a> {
 struct RawStore {
     version: u32,
     #[serde(default)]
+    groups: Vec<String>,
+    #[serde(default)]
     collections: Vec<serde_json::Value>,
 }
 
 pub struct LoadedStore {
+    pub groups: Vec<String>,
     pub collections: Vec<Collection>,
     pub warning: Option<String>,
 }
@@ -56,12 +60,14 @@ pub fn load(path: &Path) -> LoadedStore {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return LoadedStore {
+                groups: Vec::new(),
                 collections: Vec::new(),
                 warning: None,
             };
         }
         Err(err) => {
             return LoadedStore {
+                groups: Vec::new(),
                 collections: Vec::new(),
                 warning: Some(format!("Gagal membaca {}: {err}", path.display())),
             };
@@ -80,17 +86,21 @@ pub fn load(path: &Path) -> LoadedStore {
     };
 
     let (collections, skipped) = decode(raw.collections);
+    let groups = normalize_groups(raw.groups, &collections);
     let warning = (skipped > 0).then(|| format!("{skipped} koleksi dilewati karena tidak valid"));
     LoadedStore {
+        groups,
         collections,
         warning,
     }
 }
 
-pub fn save(path: &Path, collections: &[Collection]) -> Result<()> {
+pub fn save(path: &Path, collections: &[Collection], groups: &[String]) -> Result<()> {
     let cleaned: Vec<Collection> = collections.iter().map(clean_collection).collect();
+    let groups = normalize_groups(groups.to_vec(), &cleaned);
     let data = serde_json::to_vec_pretty(&StoreRef {
         version: VERSION,
+        groups: &groups,
         collections: &cleaned,
     })
     .context("gagal serialisasi koleksi")?;
@@ -128,9 +138,25 @@ fn corrupt(path: &Path, reason: String) -> LoadedStore {
         Err(err) => format!("{reason}; gagal membuat backup: {err}"),
     };
     LoadedStore {
+        groups: Vec::new(),
         collections: Vec::new(),
         warning: Some(warning),
     }
+}
+
+fn normalize_groups(mut groups: Vec<String>, collections: &[Collection]) -> Vec<String> {
+    groups.extend(
+        collections
+            .iter()
+            .map(|collection| collection.group.clone()),
+    );
+    groups.retain(|group| !group.trim().is_empty());
+    for group in &mut groups {
+        *group = group.trim().to_string();
+    }
+    groups.sort();
+    groups.dedup();
+    groups
 }
 
 fn decode(values: Vec<serde_json::Value>) -> (Vec<Collection>, usize) {
@@ -271,7 +297,7 @@ mod tests {
             enabled: true,
         });
 
-        save(&path, &[collection]).unwrap();
+        save(&path, &[collection], &[]).unwrap();
         assert!(!dir.join("collections.json.tmp").exists());
 
         let loaded = load(&path);
@@ -279,6 +305,7 @@ mod tests {
         assert_eq!(loaded.collections.len(), 1);
         assert_eq!(loaded.collections[0].name, "one");
         assert_eq!(loaded.collections[0].group, "General");
+        assert!(loaded.groups.contains(&"General".to_string()));
         assert_eq!(loaded.collections[0].method, Method::Post);
         assert_eq!(loaded.collections[0].params.len(), 1);
         assert_eq!(loaded.collections[0].headers.len(), 1);
@@ -363,6 +390,25 @@ mod tests {
         let loaded = load(&path);
         assert_eq!(loaded.collections.len(), 1);
         assert_eq!(loaded.collections[0].group, "General");
+        assert!(loaded.groups.contains(&"General".to_string()));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn empty_explicit_group_survives_roundtrip() {
+        let dir = temp_dir("empty-group");
+        let path = dir.join("collections.json");
+        save(
+            &path,
+            &[sample("one")],
+            &["General".to_string(), "Empty".to_string()],
+        )
+        .unwrap();
+
+        let loaded = load(&path);
+        assert!(loaded.groups.contains(&"Empty".to_string()));
+        assert!(loaded.groups.contains(&"General".to_string()));
 
         let _ = fs::remove_dir_all(dir);
     }
@@ -371,7 +417,7 @@ mod tests {
     fn save_creates_parent_directories() {
         let dir = temp_dir("nested");
         let path = dir.join("a").join("b").join("collections.json");
-        save(&path, &[sample("nested")]).unwrap();
+        save(&path, &[sample("nested")], &["General".to_string()]).unwrap();
         assert!(path.exists());
         let _ = fs::remove_dir_all(dir);
     }

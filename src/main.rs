@@ -7,7 +7,10 @@ mod ui;
 
 use std::time::Duration;
 
-use crossterm::event::EventStream;
+use std::io::stdout;
+
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, EventStream};
+use crossterm::execute;
 use futures::StreamExt;
 use ratatui::DefaultTerminal;
 use reqwest::Client;
@@ -19,7 +22,12 @@ async fn main() -> anyhow::Result<()> {
     let client = http::build_client()?;
     let store_path = storage::default_path();
     let loaded = storage::load(&store_path);
-    let mut app = App::new(store_path, loaded.collections, loaded.warning);
+    let mut app = App::new(
+        store_path,
+        loaded.collections,
+        loaded.groups,
+        loaded.warning,
+    );
 
     let mut terminal = match ratatui::try_init() {
         Ok(terminal) => terminal,
@@ -28,7 +36,18 @@ async fn main() -> anyhow::Result<()> {
             return Err(anyhow::Error::new(err).context("gagal menginisialisasi terminal"));
         }
     };
+    if let Err(err) = execute!(stdout(), EnableMouseCapture) {
+        ratatui::restore();
+        return Err(err.into());
+    }
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(stdout(), DisableMouseCapture);
+        previous_hook(info);
+    }));
+
     let result = run(&mut terminal, &client, &mut app).await;
+    let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }

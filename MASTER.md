@@ -14,13 +14,14 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 ### 1.1 Yang termasuk
 
 - Beberapa request tab terbuka sekaligus; tiap tab punya builder, response, dan status loading sendiri.
-- Koleksi tersimpan dalam **group**; sidebar bisa difilter per group.
+- Koleksi tersimpan dalam **group**; sidebar berbentuk pohon group → collection dan bisa difilter per group.
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`.
 - Request builder: URL, query params, headers, raw JSON body.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary.
-- Koleksi: simpan, muat, timpa, hapus, pilih group.
+- Koleksi: simpan, muat, timpa, hapus, pilih group, dan pindah group langsung dari sidebar.
+- Group kosong tetap ditampilkan dan disimpan.
 - Import perintah `curl` satu baris ke tab baru.
-- Navigasi keyboard penuh (tanpa mouse).
+- Navigasi keyboard penuh, ditambah klik dan scroll mouse pada elemen utama.
 
 ### 1.2 Non-goals (jangan diimplementasikan)
 
@@ -29,7 +30,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Proxy, environment variables, variable interpolation.
 - Import/export Postman/OpenAPI, folder bertingkat, riwayat request.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
-- Syntax highlighting, clipboard, mouse, plugin, pengaturan UI.
+- Syntax highlighting, clipboard, plugin, pengaturan UI.
 - Response headers ditampilkan (hanya status/time/size/body).
 
 ---
@@ -168,6 +169,8 @@ struct App {
     tabs: Vec<RequestPane>,     // minimal satu; tidak pernah kosong
     active_tab: usize,
     collections: Vec<Collection>,
+    groups: Vec<String>,          // group eksplisit, termasuk yang kosong
+    expanded_groups: BTreeSet<String>,
     group_filter: Option<String>, // None = All
     sidebar_state: ListState,
     status: Option<StatusMessage>,
@@ -176,10 +179,14 @@ struct App {
     save_dialog: Option<SaveDialog>,
     confirm: Option<ConfirmKind>,
     import_dialog: Option<ImportDialog>,
+    hit: HitAreas,              // area klik dari frame terakhir
 }
 struct SaveDialog { name: Input, group: Input, field: SaveField }
 struct ImportDialog { input: Input }
+enum SidebarRow { Group(String), Collection(usize) }
 ```
+
+Sidebar adalah pohon: setiap group adalah parent row yang bisa dilipat, collection adalah child row. `groups` menyimpan group eksplisit agar group kosong tetap ada. `expanded_groups` menyimpan state buka/lipat (default semua terbuka).
 
 Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil. Mengedit builder tidak mengubah `current_name`.
 
@@ -309,8 +316,10 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
 ```
 
 - Sidebar title: `Collections [All]` atau `Collections [<group>]`.
-- Item sidebar: `[Group] METHOD name — url` saat filter All; `[Group]` disembunyikan saat filter group. URL dipotong sesuai lebar.
-- Group filter: `[` / `]` saat fokus Sidebar. Urutan: `All`, lalu nama group terurut.
+- Pohon sidebar:
+  - Group row: `▾ Group (n)` jika terbuka, `▸ Group (n)` jika tertutup. Group tanpa collection tetap tampil dengan `(0)` dan warna redup.
+  - Collection row: indentasi dua spasi, lalu `METHOD name — url`; URL dipotong sesuai lebar.
+- Group filter: `[` / `]` saat fokus Sidebar. Urutan: `All`, lalu semua group terurut, termasuk group kosong.
 - Request tab bar: satu tab per `RequestPane`; judul = `current_name` / `draft_title` / `New request`; spinner di depan jika tab sedang loading.
 - Method dan URL adalah dua block ber-border terpisah, masing-masing berjudul `Method` dan `URL`.
 - URL kosong dan tidak diedit menampilkan placeholder `https://api.example.com/...`.
@@ -322,6 +331,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
 - Popup:
   - Simpan: `Name` dan `Group` (dua field), hint `Tab ganti field · Enter simpan · Esc batal`.
   - Import: satu input curl + hint.
+  - Pindah group: daftar group + `+ Group baru…`, atau input group baru.
   - Konfirmasi: hapus/timpa, `y`/`n`.
 
 Warna:
@@ -368,9 +378,11 @@ Warna:
 | Fokus | Kunci | Aksi |
 |---|---|---|
 | Sidebar | `Up`/`Down`, `j`/`k` | Pindah item |
-| Sidebar | `Enter` | Buka koleksi: reuse tab dengan `current_name` sama, atau buat tab baru |
-| Sidebar | `d` | Konfirmasi hapus koleksi |
-| Sidebar | `[` / `]` | Siklus filter group |
+| Sidebar | `Enter` / `Space` | Group: buka/lipat. Collection: buka/reuse tab |
+| Sidebar | `Left`/`Right`, `h`/`l` | Group: lipat/buka. `Left` pada collection: pilih parent group |
+| Sidebar | `d` | Konfirmasi hapus koleksi (hanya pada collection) |
+| Sidebar | `g` | Dialog pindah group (hanya pada collection) |
+| Sidebar | `[` / `]` | Siklus filter group, termasuk group kosong |
 | Method | `Left`/`Right`, `m` | Siklus method |
 | Url | `i`/`Enter` | Edit URL |
 | Url | `m` | Siklus method |
@@ -417,7 +429,40 @@ Warna:
 - Nama sudah ada tapi berbeda → `Confirm(OverwriteCollection)`; `y` timpa, `n`/`Esc` kembali ke dialog.
 - Berhasil → set `current_name` + `group`, persist, filter sidebar ke `All`, pilih item, banner sukses.
 
-### 7.6 Group & hapus
+### 7.6 Pindah group dari sidebar
+
+- `g` pada Sidebar membuka `MoveDialog` untuk koleksi terpilih.
+- Mode picker menampilkan group unik terurut + `+ Group baru…`; group saat ini ditandai `(sekarang)`.
+  - `Up`/`Down` atau `j`/`k` memilih; `Enter` menerapkan; `n` langsung ke input group baru; `Esc` batal.
+  - Memilih `+ Group baru…` membuka mode input.
+- Mode input: ketik nama group; `Enter` pindah; `Esc` kembali ke picker.
+- Group kosong → `General`. Jika group sama dengan saat ini → status `Group tidak berubah`.
+- Pindah memperbarui `collection.group` + `updated_at`, `pane.group` untuk tab yang memuat koleksi tersebut, lalu persist.
+- Group lama dan group baru ditambahkan ke daftar group eksplisit; group lama tetap tampil meskipun menjadi kosong.
+- Seleksi sidebar menyesuaikan filter: item dipilih jika masih terlihat; jika tidak, selection dijepit.
+
+### 7.7 Mouse
+
+Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
+
+| Area | Klik kiri | Wheel |
+|---|---|---|
+| Group di sidebar | Buka/lipat | Pindah baris |
+| Collection di sidebar | Buka/reuse tab | Pindah baris |
+| Tab request | Pindah tab aktif | — |
+| Block Method | Fokus Method | — |
+| Block URL | Fokus + mulai edit URL | — |
+| Tab Params/Headers/Body | Pilih bagian + fokus konten | — |
+| Baris tabel kolom `on` | Toggle enabled | Pindah baris |
+| Sel tabel Key/Value | Pilih baris + mulai edit sel | Pindah baris |
+| Body | Fokus + mulai edit body | Scroll 3 baris |
+| Response | Fokus Response | Scroll 3 baris |
+
+- Klik lain saat ada dialog (`Save`, `Import`, `Move`, `Confirm`) diabaikan.
+- Klik saat pane `Loading` tidak memulai edit; fokus/tab tetap bisa dipindah.
+- Klik pada area edit lain akan meng-commit edit yang sedang aktif lebih dulu.
+
+### 7.8 Group & hapus
 
 - Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
 - `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
@@ -441,6 +486,7 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 ```json
 {
   "version": 1,
+  "groups": ["Demo", "Other", "Empty"],
   "collections": [
     {
       "name": "Get users",
@@ -456,6 +502,7 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 }
 ```
 
+- `groups` adalah daftar group eksplisit; group kosong di sini tetap ditampilkan. Saat save, nilai ini digabung dengan `group` milik semua collection, di-trim, diurutkan, dan di-dedup.
 - `group` opsional saat load; default `General`. Group kosong setelah trim → `General`.
 - `method` uppercase.
 - `enabled` default `true`.
@@ -487,8 +534,9 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 - `try_init` crossterm: raw mode + alternate screen + panic hook yang merestore terminal.
 - Jika `try_init` gagal, panggil `restore()` sebelum return error.
 - Setelah loop (normal/error), panggil `restore()`.
-- Jangan mengaktifkan mouse capture.
-- Tampilkan kursor hanya saat ada input aktif (`Editing`, `SaveDialog`, `ImportDialog`).
+- Setelah init: `EnableMouseCapture`; sebelum restore dan pada panic hook: `DisableMouseCapture`.
+- Panic hook baru membungkus hook ratatui: matikan mouse capture, lalu panggil hook sebelumnya.
+- Tampilkan kursor hanya saat ada input aktif (`Editing`, `SaveDialog`, `ImportDialog`, `MoveDialog` mode input).
 
 ### 9.2 Loop
 
@@ -497,7 +545,7 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 async fn main() -> anyhow::Result<()> {
     let client = http::build_client()?;
     let loaded = storage::load(&storage::default_path());
-    let mut app = App::new(store_path, loaded.collections, loaded.warning);
+    let mut app = App::new(store_path, loaded.collections, loaded.groups, loaded.warning);
     let mut terminal = ratatui::try_init()?;
     let result = run(&mut terminal, &client, &mut app).await;
     ratatui::restore();
@@ -558,9 +606,9 @@ cargo test
 |---|---|
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp` |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; filter group; simpan group; overwrite confirm; import membuat tab |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab |
 | `curl` | `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, `@file`/multipart ditolak |
-| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size |
+| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response |
 
 ### 10.3 Smoke test PTY
 
@@ -571,11 +619,14 @@ cargo test
 | Simpan group | `s` → name → Tab → group → Enter → badge `[Group]` di sidebar |
 | Tab kedua | `n` → URL → `s` → simpan → dua tab request |
 | Filter group | `[`/`]` → title `Collections [<group>]` dan isi berubah |
+| Pindah group | `g` → pilih group / `+ Group baru…` → Enter → baris pohon dan file berubah |
+| Pohon group | `Enter` di group → child hilang/muncul; group `(0)` tetap tampil |
 | Buka + kirim | Enter di sidebar → `Ctrl+S` → `200` + JSON |
 | Tutup tab | `x` → tab berkurang, minimal satu tab |
 | Abort/timeout | `Esc` → `Dibatalkan`; endpoint menggantung → `Timeout 30 detik` |
 | Ukuran terminal | 50×15 → pesan minimum |
-| Restore | Keluar → alt-screen ditinggalkan |
+| Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
+| Restore | Keluar → alt-screen dan mouse capture dilepas |
 
 ---
 
@@ -595,7 +646,10 @@ cargo run
 
 - [ ] Keempat perintah §10.1 lulus.
 - [ ] Tepat satu binary: `rp`.
-- [ ] Sidebar menampilkan group dan filter `[`/`]` bekerja.
+- [ ] Sidebar berbentuk pohon group → collection; `Enter`/`←`/`→` membuka dan melipat group.
+- [ ] Group kosong (termasuk group baru) tetap tampil dengan count `(0)` dan bertahan setelah restart.
+- [ ] Filter `[`/`]` menyertakan group kosong.
+- [ ] `g` di Sidebar memindahkan koleksi ke group yang dipilih atau group baru tanpa membuka tab.
 - [ ] `s` menyimpan `Name` + `Group`; group default `General`.
 - [ ] `n`, `x`, `Ctrl+Left/Right` mengelola beberapa tab request.
 - [ ] Membuka koleksi yang sudah terbuka me-reuse tab; koleksi lain membuka tab baru.
@@ -605,4 +659,5 @@ cargo run
 - [ ] `Esc` saat loading meng-abort hanya tab aktif.
 - [ ] Timeout 30 detik, response non-JSON/binary, dan min-size tidak membuat panic.
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
-- [ ] Terminal kembali normal setelah keluar normal maupun panic.
+- [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
+- [ ] Klik URL/tab request/tab section/baris tabel/group sidebar dan wheel response bekerja.
