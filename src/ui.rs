@@ -7,11 +7,13 @@ use ratatui::widgets::{
 };
 use tui_input::Input;
 
-use crate::app::App;
-use crate::model::{Col, ConfirmKind, EditTarget, Focus, Mode, RequestTab, StatusLevel};
+use crate::app::{App, RequestPane};
+use crate::model::{
+    Col, ConfirmKind, EditTarget, Focus, PaneMode, RequestSection, SaveField, StatusLevel,
+};
 
 const MIN_TERMINAL_WIDTH: u16 = 60;
-const MIN_TERMINAL_HEIGHT: u16 = 20;
+const MIN_TERMINAL_HEIGHT: u16 = 24;
 const SIDEBAR_WIDTH: u16 = 28;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -40,56 +42,79 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let [sidebar_area, main_area] =
         Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(0)])
             .areas(body_area);
+    let [tab_bar_area, panes_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(main_area);
     let [request_area, response_area] =
-        Layout::vertical([Constraint::Percentage(45), Constraint::Min(8)]).areas(main_area);
+        Layout::vertical([Constraint::Percentage(45), Constraint::Min(8)]).areas(panes_area);
 
     draw_sidebar(frame, app, sidebar_area);
+    draw_pane_tabs(frame, app, tab_bar_area);
     draw_request(frame, app, request_area);
     draw_response(frame, app, response_area);
     draw_footer(frame, app, footer_area);
 
-    if let Mode::Confirm(kind) = &app.mode {
-        draw_confirm_popup(frame, app, area, kind);
+    if app.import_dialog.is_some() {
+        draw_import_popup(frame, app, area);
     }
-    if matches!(&app.mode, Mode::Editing(EditTarget::SaveName)) {
+    if app.confirm.is_none() && app.save_dialog.is_some() {
         draw_save_popup(frame, app, area);
+    }
+    if let Some(kind) = &app.confirm {
+        draw_confirm_popup(frame, app, area, kind);
     }
 }
 
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Sidebar;
+    let group = app.group_filter.as_deref().unwrap_or("All");
     let block = Block::bordered()
-        .title("Collections")
+        .title(format!("Collections [{group}]"))
         .border_style(border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if app.collections.is_empty() {
+    let visible = app.visible_indices();
+    if visible.is_empty() {
+        let message = if app.collections.is_empty() {
+            "Belum ada koleksi (s untuk simpan)"
+        } else {
+            "Tidak ada koleksi di grup ini"
+        };
         frame.render_widget(
-            Paragraph::new("Belum ada koleksi (s untuk simpan)")
-                .style(Style::default().fg(Color::DarkGray)),
+            Paragraph::new(message).style(Style::default().fg(Color::DarkGray)),
             inner,
         );
         return;
     }
 
-    let items: Vec<ListItem> = app
-        .collections
+    let show_group = app.group_filter.is_none();
+    let items: Vec<ListItem> = visible
         .iter()
-        .map(|collection| {
+        .map(|index| {
+            let collection = &app.collections[*index];
             let method = collection.method.as_str();
             let name = collection.name.as_str();
             let url = collection.url.as_str();
-            ListItem::new(Line::from(vec![
-                Span::styled(
-                    format!("{method:<6} "),
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(name),
-                Span::styled(format!(" — {url}"), Style::default().fg(Color::DarkGray)),
-            ]))
+            let group = collection.group.as_str();
+            let mut spans = Vec::new();
+            if show_group {
+                spans.push(Span::styled(
+                    format!("[{group}] "),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            spans.push(Span::styled(
+                format!("{method:<6} "),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::raw(name));
+            spans.push(Span::styled(
+                format!(" — {url}"),
+                Style::default().fg(Color::DarkGray),
+            ));
+            ListItem::new(Line::from(spans))
         })
         .collect();
 
@@ -101,10 +126,37 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(list, inner, &mut app.sidebar_state);
 }
 
+fn draw_pane_tabs(frame: &mut Frame, app: &App, area: Rect) {
+    let titles: Vec<Line> = app
+        .tabs
+        .iter()
+        .map(|pane| {
+            let name = pane.title();
+            if matches!(pane.mode, PaneMode::Loading) {
+                Line::from(format!("{} {name}", spinner(app.spinner_tick)))
+            } else {
+                Line::from(name.to_string())
+            }
+        })
+        .collect();
+
+    let tabs = Tabs::new(titles)
+        .select(app.active_tab)
+        .divider(" | ")
+        .style(Style::default().fg(Color::DarkGray))
+        .highlight_style(
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_widget(tabs, area);
+}
+
 fn draw_request(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = matches!(
         app.focus,
-        Focus::Method | Focus::Url | Focus::Tabs | Focus::RequestContent
+        Focus::Method | Focus::Url | Focus::Sections | Focus::RequestContent
     );
     let block = Block::bordered()
         .title("Request")
@@ -112,67 +164,82 @@ fn draw_request(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let [top_area, tabs_area, content_area] = Layout::vertical([
-        Constraint::Length(1),
+    let [top_area, sections_area, content_area] = Layout::vertical([
+        Constraint::Length(3),
         Constraint::Length(1),
         Constraint::Min(0),
     ])
     .areas(inner);
 
-    draw_method_url(frame, app, top_area);
-    draw_tabs(frame, app, tabs_area);
-    draw_request_content(frame, app, content_area);
+    let focus = app.focus;
+    draw_method_url(frame, app.pane(), focus, top_area);
+    draw_sections(frame, app.pane(), focus, sections_area);
+    draw_request_content(frame, app.pane_mut(), focus, content_area);
 }
 
-fn draw_method_url(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_method_url(frame: &mut Frame, pane: &RequestPane, focus: Focus, area: Rect) {
     let [method_area, url_area] =
-        Layout::horizontal([Constraint::Length(7), Constraint::Min(0)]).areas(area);
+        Layout::horizontal([Constraint::Length(11), Constraint::Min(0)]).areas(area);
 
-    let method_style = if app.focus == Focus::Method {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    };
-    let method = app.method.as_str();
+    let method_block = Block::bordered()
+        .title("Method")
+        .border_style(border_style(focus == Focus::Method));
+    let method_inner = method_block.inner(method_area);
+    frame.render_widget(method_block, method_area);
     frame.render_widget(
-        Paragraph::new(Span::styled(format!("{method:<6} "), method_style)),
-        method_area,
+        Paragraph::new(Span::styled(
+            pane.method.as_str(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        method_inner,
     );
 
-    let editing = matches!(&app.mode, Mode::Editing(EditTarget::Url));
-    let url_style = if editing {
+    let editing = matches!(pane.mode, PaneMode::Editing(EditTarget::Url));
+    let url_block = Block::bordered().title("URL").border_style(if editing {
         Style::default().fg(Color::Yellow)
-    } else if app.focus == Focus::Url {
-        Style::default().fg(Color::Cyan)
+    } else {
+        border_style(focus == Focus::Url)
+    });
+    let url_inner = url_block.inner(url_area);
+    frame.render_widget(url_block, url_area);
+
+    if pane.url.value().is_empty() && !editing {
+        frame.render_widget(
+            Paragraph::new("https://api.example.com/...")
+                .style(Style::default().fg(Color::DarkGray)),
+            url_inner,
+        );
+        return;
+    }
+
+    let width = url_inner.width.max(1) as usize;
+    let scroll = pane.url.visual_scroll(width);
+    let style = if editing {
+        Style::default().fg(Color::Yellow)
     } else {
         Style::default()
     };
-    let width = url_area.width.max(1) as usize;
-    let scroll = app.url.visual_scroll(width);
     frame.render_widget(
-        Paragraph::new(app.url.value())
-            .style(url_style)
+        Paragraph::new(pane.url.value())
+            .style(style)
             .scroll((0, scroll as u16)),
-        url_area,
+        url_inner,
     );
 
-    if editing && url_area.height > 0 {
-        let x = app.url.visual_cursor().max(scroll) - scroll;
+    if editing && url_inner.height > 0 {
+        let x = pane.url.visual_cursor().max(scroll) - scroll;
         let x = x.min(width.saturating_sub(1)) as u16;
-        frame.set_cursor_position((url_area.x + x, url_area.y));
+        frame.set_cursor_position((url_inner.x + x, url_inner.y));
     }
 }
 
-fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_sections(frame: &mut Frame, pane: &RequestPane, focus: Focus, area: Rect) {
     let tabs = Tabs::new(["Params", "Headers", "Body"])
-        .select(app.tab.index())
+        .select(pane.section.index())
         .divider(" | ")
-        .style(if app.focus == Focus::Tabs {
+        .style(if focus == Focus::Sections {
             Style::default().fg(Color::Cyan)
         } else {
             Style::default().fg(Color::DarkGray)
@@ -181,26 +248,32 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(tabs, area);
 }
 
-fn draw_request_content(frame: &mut Frame, app: &mut App, area: Rect) {
-    let focused = app.focus == Focus::RequestContent;
+fn draw_request_content(frame: &mut Frame, pane: &mut RequestPane, focus: Focus, area: Rect) {
+    let focused = focus == Focus::RequestContent;
     let block = Block::bordered()
-        .title(app.tab.title())
+        .title(pane.section.title())
         .border_style(border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    match app.tab {
-        RequestTab::Params | RequestTab::Headers => draw_table(frame, app, inner, app.tab),
-        RequestTab::Body => draw_body(frame, app, inner),
+    match pane.section {
+        RequestSection::Params | RequestSection::Headers => {
+            draw_table(frame, pane, inner, pane.section);
+        }
+        RequestSection::Body => draw_body(frame, pane, inner),
     }
 }
 
-fn draw_table(frame: &mut Frame, app: &mut App, area: Rect, tab: RequestTab) {
-    let editing = match &app.mode {
-        Mode::Editing(EditTarget::ParamCell { row, col }) if tab == RequestTab::Params => {
+fn draw_table(frame: &mut Frame, pane: &mut RequestPane, area: Rect, section: RequestSection) {
+    let editing = match &pane.mode {
+        PaneMode::Editing(EditTarget::ParamCell { row, col })
+            if section == RequestSection::Params =>
+        {
             Some((*row, *col))
         }
-        Mode::Editing(EditTarget::HeaderCell { row, col }) if tab == RequestTab::Headers => {
+        PaneMode::Editing(EditTarget::HeaderCell { row, col })
+            if section == RequestSection::Headers =>
+        {
             Some((*row, *col))
         }
         _ => None,
@@ -215,10 +288,10 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect, tab: RequestTab) {
     };
 
     {
-        let (rows, state, selected_col) = match tab {
-            RequestTab::Params => (&app.params, &mut app.param_state, app.param_col),
-            RequestTab::Headers => (&app.headers, &mut app.header_state, app.header_col),
-            RequestTab::Body => return,
+        let (rows, state, selected_col) = match section {
+            RequestSection::Params => (&pane.params, &mut pane.param_state, pane.param_col),
+            RequestSection::Headers => (&pane.headers, &mut pane.header_state, pane.header_col),
+            RequestSection::Body => return,
         };
         let selected_row = state.selected();
 
@@ -278,28 +351,28 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect, tab: RequestTab) {
             Some((_, Col::Value)) => "Value: ",
             None => "",
         };
-        draw_input_line(frame, editor_area, &app.cell_editor, prefix);
+        draw_input_line(frame, editor_area, &pane.cell_editor, prefix, true);
     }
 }
 
-fn draw_body(frame: &mut Frame, app: &mut App, area: Rect) {
-    if matches!(&app.mode, Mode::Editing(EditTarget::Body)) {
-        frame.render_widget(&app.body, area);
+fn draw_body(frame: &mut Frame, pane: &mut RequestPane, area: Rect) {
+    if matches!(pane.mode, PaneMode::Editing(EditTarget::Body)) {
+        frame.render_widget(&pane.body, area);
         if area.width > 0 && area.height > 0 {
-            let cursor = app.body.screen_cursor();
+            let cursor = pane.body.screen_cursor();
             let x = area.x + (cursor.col as u16).min(area.width.saturating_sub(1));
             let y = area.y + (cursor.row as u16).min(area.height.saturating_sub(1));
             frame.set_cursor_position((x, y));
         }
     } else {
-        let lines: Vec<Line> = app
+        let lines: Vec<Line> = pane
             .body
             .lines()
             .iter()
             .map(|line| Line::from(line.as_str()))
             .collect();
-        frame.render_widget(Paragraph::new(lines).scroll((app.body_scroll, 0)), area);
-        app.body_view_height = area.height;
+        frame.render_widget(Paragraph::new(lines).scroll((pane.body_scroll, 0)), area);
+        pane.body_view_height = area.height;
     }
 }
 
@@ -311,17 +384,19 @@ fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let spinner_tick = app.spinner_tick;
+    let pane = app.pane_mut();
     let [meta_area, body_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
-    app.response_view_height = body_area.height;
+    pane.response_view_height = body_area.height;
 
-    let loading = matches!(&app.mode, Mode::Loading);
+    let loading = matches!(pane.mode, PaneMode::Loading);
     let (meta, color) = if loading {
         (
-            format!("{} Mengirim…", spinner(app.spinner_tick)),
+            format!("{} Mengirim…", spinner(spinner_tick)),
             Color::Yellow,
         )
-    } else if let Some(response) = &app.response {
+    } else if let Some(response) = &pane.response {
         let status = response
             .status
             .map_or_else(|| "ERROR".to_string(), |code| code.to_string());
@@ -347,19 +422,19 @@ fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
         meta_area,
     );
 
-    if let Some(response) = &app.response {
+    if let Some(response) = &pane.response {
         if let Some(error) = &response.error {
             frame.render_widget(
                 Paragraph::new(error.as_str())
                     .style(Style::default().fg(Color::Red))
                     .wrap(Wrap { trim: false })
-                    .scroll((app.response_scroll, 0)),
+                    .scroll((pane.response_scroll, 0)),
                 body_area,
             );
         } else {
             let mut paragraph = Paragraph::new(response.rendered.as_str())
-                .scroll((app.response_scroll, app.response_hscroll));
-            if app.response_wrap {
+                .scroll((pane.response_scroll, pane.response_hscroll));
+            if pane.response_wrap {
                 paragraph = paragraph.wrap(Wrap { trim: false });
             }
             frame.render_widget(paragraph, body_area);
@@ -401,14 +476,55 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_save_popup(frame: &mut Frame, app: &App, area: Rect) {
-    let width = (area.width * 4 / 5).clamp(20, 60).min(area.width);
-    let rect = centered_rect(width, 3, area);
+    let width = (area.width * 4 / 5).clamp(24, 64).min(area.width);
+    let rect = centered_rect(width, 6, area);
     frame.render_widget(Clear, rect);
 
     let block = Block::bordered().title("Simpan koleksi");
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    draw_input_line(frame, inner, &app.save_name, "");
+
+    let Some(dialog) = &app.save_dialog else {
+        return;
+    };
+    let [name_area, group_area, hint_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+
+    let name_focused = dialog.field == SaveField::Name;
+    draw_input_line(frame, name_area, &dialog.name, "Name:  ", name_focused);
+    let group_focused = dialog.field == SaveField::Group;
+    draw_input_line(frame, group_area, &dialog.group, "Group: ", group_focused);
+    frame.render_widget(
+        Paragraph::new("Tab ganti field · Enter simpan · Esc batal")
+            .style(Style::default().fg(Color::DarkGray)),
+        hint_area,
+    );
+}
+
+fn draw_import_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let width = (area.width * 9 / 10).clamp(30, 100).min(area.width);
+    let rect = centered_rect(width, 5, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Import curl");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let Some(dialog) = &app.import_dialog else {
+        return;
+    };
+    let [input_area, hint_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    draw_input_line(frame, input_area, &dialog.input, "", true);
+    frame.render_widget(
+        Paragraph::new("Paste satu baris curl · Enter impor · Esc batal")
+            .style(Style::default().fg(Color::DarkGray)),
+        hint_area,
+    );
 }
 
 fn draw_confirm_popup(frame: &mut Frame, app: &App, area: Rect, kind: &ConfirmKind) {
@@ -439,7 +555,7 @@ fn draw_confirm_popup(frame: &mut Frame, app: &App, area: Rect, kind: &ConfirmKi
     frame.render_widget(Paragraph::new(text).alignment(Alignment::Center), inner);
 }
 
-fn draw_input_line(frame: &mut Frame, area: Rect, input: &Input, prefix: &str) {
+fn draw_input_line(frame: &mut Frame, area: Rect, input: &Input, prefix: &str, focused: bool) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -447,9 +563,23 @@ fn draw_input_line(frame: &mut Frame, area: Rect, input: &Input, prefix: &str) {
     let prefix_width = prefix.chars().count() as u16;
     let width = area.width.saturating_sub(prefix_width).max(1) as usize;
     let scroll = input.visual_scroll(width);
-    let line = Line::from(vec![Span::raw(prefix), Span::raw(input.value())]);
-    frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), area);
+    let style = if focused {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default()
+    };
+    let line = Line::from(vec![
+        Span::styled(prefix, Style::default().fg(Color::DarkGray)),
+        Span::raw(input.value()),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line).style(style).scroll((0, scroll as u16)),
+        area,
+    );
 
+    if !focused {
+        return;
+    }
     let x = input.visual_cursor().max(scroll) - scroll;
     let x = x.min(width.saturating_sub(1)) as u16;
     let cursor_x = (area.x + prefix_width + x).min(area.x + area.width.saturating_sub(1));
@@ -476,24 +606,32 @@ fn border_style(focused: bool) -> Style {
 }
 
 fn hints(app: &App) -> String {
-    match &app.mode {
-        Mode::Editing(target) => match target {
-            EditTarget::SaveName => "Enter simpan · Esc batal".to_string(),
-            EditTarget::Body => "Esc simpan · Enter baris baru · Ctrl+S kirim".to_string(),
-            _ => "Esc simpan · Tab berikutnya · Ctrl+S kirim".to_string(),
-        },
-        Mode::Loading => "Esc batalkan".to_string(),
-        Mode::Confirm(_) => "y konfirmasi · n batal".to_string(),
-        Mode::Normal => match app.focus {
-            Focus::Sidebar => "Tab fokus · Enter muat · d hapus · s simpan · q keluar".to_string(),
+    if app.save_dialog.is_some() {
+        return "Tab ganti field · Enter simpan · Esc batal".to_string();
+    }
+    if app.import_dialog.is_some() {
+        return "Enter impor · Esc batal".to_string();
+    }
+    if app.confirm.is_some() {
+        return "y konfirmasi · n batal".to_string();
+    }
+
+    match app.pane().mode {
+        PaneMode::Editing(EditTarget::Body) => {
+            "Esc simpan · Enter baris baru · Ctrl+S kirim".to_string()
+        }
+        PaneMode::Editing(_) => "Esc simpan · Tab berikutnya · Ctrl+S kirim".to_string(),
+        PaneMode::Loading => "Esc batalkan".to_string(),
+        PaneMode::Normal => match app.focus {
+            Focus::Sidebar => "Enter buka · d hapus · [/] grup · n tab · I import".to_string(),
             Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
             Focus::Url => "i edit · m method · Ctrl+S kirim".to_string(),
-            Focus::Tabs => "←/→ pilih tab · Enter konten".to_string(),
-            Focus::RequestContent => match app.tab {
-                RequestTab::Params | RequestTab::Headers => {
+            Focus::Sections => "←/→ pilih bagian · Enter konten".to_string(),
+            Focus::RequestContent => match app.pane().section {
+                RequestSection::Params | RequestSection::Headers => {
                     "a tambah · d hapus · Space aktif · i edit".to_string()
                 }
-                RequestTab::Body => "i edit · j/k scroll".to_string(),
+                RequestSection::Body => "i edit · j/k scroll".to_string(),
             },
             Focus::Response => "j/k scroll · PgUp/PgDn · w wrap · h/l geser".to_string(),
         },
@@ -582,7 +720,7 @@ mod tests {
     #[test]
     fn renders_error_meta_and_body() {
         let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
-        app.response = Some(ResponseData {
+        app.pane_mut().response = Some(ResponseData {
             status: None,
             duration_ms: 30001,
             error: Some("Timeout 30 detik".to_string()),
@@ -596,10 +734,37 @@ mod tests {
     }
 
     #[test]
+    fn renders_url_label_and_placeholder() {
+        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        let text = render_text(&mut app, 120, 30);
+        assert!(text.contains("URL"));
+        assert!(text.contains("https://api.example.com/..."));
+    }
+
+    #[test]
     fn renders_minimum_size_message() {
         let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
         let text = render_text(&mut app, 50, 15);
         assert!(text.contains("Terminal terlalu kecil"));
         assert!(!text.contains("Collections"));
+    }
+
+    #[test]
+    fn renders_at_minimum_size() {
+        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        let text = render_text(&mut app, 60, 24);
+        assert!(text.contains("Collections [All]"));
+        assert!(text.contains("URL"));
+        assert!(text.contains("Params"));
+    }
+
+    #[test]
+    fn renders_open_request_tabs() {
+        let mut app = App::new(PathBuf::from("/tmp/rpost-unused.json"), Vec::new(), None);
+        app.new_tab();
+        app.pane_mut().current_name = Some("Second".to_string());
+        let text = render_text(&mut app, 120, 30);
+        assert!(text.contains("New request"));
+        assert!(text.contains("Second"));
     }
 }

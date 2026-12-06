@@ -1,6 +1,6 @@
-# rpost — TUI API Client (Spesifikasi v2)
+# rpost — TUI API Client (Spesifikasi v3)
 
-Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan dengan dokumen ini, implementasi yang salah. Semua keputusan yang sebelumnya ambigu sudah ditetapkan di sini.
+Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan dengan dokumen ini, implementasi yang salah.
 
 - Package Rust: `rpost`
 - Binary: `rp` (hanya satu)
@@ -11,21 +11,23 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 
 ## 1. Ruang Lingkup & Non-Goals
 
-### 1.1 Yang termasuk v1
+### 1.1 Yang termasuk
 
-- Satu request in-flight pada satu waktu.
+- Beberapa request tab terbuka sekaligus; tiap tab punya builder, response, dan status loading sendiri.
+- Koleksi tersimpan dalam **group**; sidebar bisa difilter per group.
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`.
 - Request builder: URL, query params, headers, raw JSON body.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary.
-- Koleksi: simpan, muat, timpa, hapus. Persistensi ke satu file JSON lokal.
+- Koleksi: simpan, muat, timpa, hapus, pilih group.
+- Import perintah `curl` satu baris ke tab baru.
 - Navigasi keyboard penuh (tanpa mouse).
 
-### 1.2 Non-goals v1 (jangan diimplementasikan)
+### 1.2 Non-goals (jangan diimplementasikan)
 
-- Auth UI (Bearer/Basic/API key), OAuth, cookie jar.
-- Multipart/form-data, upload file, download file.
+- Auth UI (Bearer/Basic/API key), OAuth, cookie jar. Import `-u` hanya mengisi header Basic.
+- Multipart/form-data, upload/download file, import `curl -F/-T`.
 - Proxy, environment variables, variable interpolation.
-- Import/export Postman/OpenAPI, folder/nested collection, riwayat request.
+- Import/export Postman/OpenAPI, folder bertingkat, riwayat request.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
 - Syntax highlighting, clipboard, mouse, plugin, pengaturan UI.
 - Response headers ditampilkan (hanya status/time/size/body).
@@ -34,7 +36,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 
 ## 2. Tech Stack & `Cargo.toml`
 
-Versi di bawah adalah versi crates.io per 2026-12-06 dan sudah dicek saling kompatibel. **Jangan menaikkan salah satu tanpa mengecek pasangan `ratatui` / `crossterm` / `ratatui-textarea` / `tui-input`.** `Cargo.lock` wajib di-commit.
+Versi di bawah adalah versi crates.io per 2026-12-06 dan sudah dicek saling kompatibel. Jangan menaikkan salah satu tanpa mengecek pasangan `ratatui` / `crossterm` / `ratatui-textarea` / `tui-input`. `Cargo.lock` wajib di-commit.
 
 ```toml
 [package]
@@ -67,8 +69,8 @@ Alasan keputusan:
 | `[[bin]] name = "rp"` saja | Satu artefak; `package.name` sudah `rpost` |
 | `tokio` tanpa `full` | Hanya butuh runtime, macro, channel, timer |
 | `crossterm` fitur `event-stream` | `EventStream` untuk `tokio::select!` |
-| `ratatui-textarea` | Editor multiline untuk Body; versi 0.9.x kompatibel dengan ratatui 0.30 |
-| `tui-input` | Line editor untuk URL, sel tabel, dan nama koleksi |
+| `ratatui-textarea` | Editor multiline untuk Body; 0.9.x kompatibel dengan ratatui 0.30 |
+| `tui-input` | Line editor untuk URL, sel tabel, nama/group, import curl |
 | `reqwest` `native-tls` | macOS memakai Security.framework, tanpa cmake/aws-lc. Linux butuh `libssl-dev` |
 | `reqwest` tanpa `system-proxy` | Proxy adalah non-goal; perilaku deterministik |
 | `serde` fitur `derive` | Schema storage |
@@ -80,13 +82,14 @@ Alasan keputusan:
 | File | Tanggung jawab |
 |---|---|
 | `src/main.rs` | `#[tokio::main]`, terminal guard, event loop, wiring channel |
-| `src/model.rs` | Tipe bersama: `Method`, `Row`, `Collection`, `ResponseData`, `Focus`, `Mode`, `RequestTab` |
-| `src/app.rs` | State `App`, transisi mode, handler key/event, aksi simpan/hapus/kirim |
+| `src/model.rs` | Tipe bersama: `Method`, `Row`, `Collection`, `ResponseData`, `Focus`, `PaneMode`, `RequestSection`, `SaveField` |
+| `src/app.rs` | `App`, `RequestPane`, state per tab, transisi mode, handler key/event, simpan/hapus/import |
 | `src/ui.rs` | Semua rendering ratatui; tidak mengubah state bisnis |
 | `src/http.rs` | Build request, eksekusi async, pemrosesan response |
 | `src/storage.rs` | Resolusi path, load/save atomik, recovery file korup |
+| `src/curl.rs` | Parser perintah curl menjadi request |
 
-Aturan dependensi: `model` tidak mengimpor modul lain; `app` boleh mengimpor `model`/`http`/`storage`; `ui` menerima `&mut App` hanya untuk widget state (`ListState`, `TextArea`, `Input`) dan tidak mengubah data request/koleksi; `http` dan `storage` tidak mengimpor `ui`/`app`.
+Aturan dependensi: `model` tidak mengimpor modul lain; `app` boleh mengimpor `model`/`http`/`storage`/`curl`; `ui` menerima `&mut App` hanya untuk widget state (`ListState`, `TableState`, `TextArea`, `Input`) dan tidak mengubah data request/koleksi; `http`, `storage`, dan `curl` tidak mengimpor `ui`/`app`.
 
 ---
 
@@ -96,27 +99,24 @@ Aturan dependensi: `model` tidak mengimpor modul lain; `app` boleh mengimpor `mo
 
 ```rust
 enum Method { Get, Post, Put, Patch, Delete }
-enum Focus { Sidebar, Method, Url, Tabs, RequestContent, Response }
-enum Mode {
-    Normal,
-    Editing(EditTarget),
-    Loading,
-    Confirm(ConfirmKind),
-}
-enum EditTarget { Url, ParamCell { row: usize, col: Col }, HeaderCell { row: usize, col: Col }, Body, SaveName }
+enum Focus { Sidebar, Method, Url, Sections, RequestContent, Response }
+enum RequestSection { Params, Headers, Body }
+enum PaneMode { Normal, Editing(EditTarget), Loading }
+enum EditTarget { Url, ParamCell { row: usize, col: Col }, HeaderCell { row: usize, col: Col }, Body }
 enum Col { Key, Value }
-enum RequestTab { Params, Headers, Body }
+enum SaveField { Name, Group }
 enum ConfirmKind { DeleteCollection(usize), OverwriteCollection(String) }
 
 struct Row { key: String, value: String, enabled: bool }
 struct Collection {
     name: String,
+    group: String,       // default "General"
     method: Method,
     url: String,
     params: Vec<Row>,
     headers: Vec<Row>,
     body: String,
-    updated_at: u64, // epoch milliseconds
+    updated_at: u64,     // epoch milliseconds
 }
 struct ResponseData {
     status: Option<u16>,
@@ -130,37 +130,60 @@ struct ResponseData {
 }
 ```
 
-### 4.2 State `App`
+### 4.2 RequestPane (satu tab request)
+
+```rust
+struct RequestPane {
+    id: u64,                    // identitas stabil untuk hasil HTTP
+    method: Method,
+    url: Input,
+    params: Vec<Row>,
+    headers: Vec<Row>,
+    body: TextArea<'static>,
+    section: RequestSection,
+    mode: PaneMode,
+    response: Option<ResponseData>,
+    current_name: Option<String>,
+    draft_title: Option<String>, // mis. "Imported"; dipakai jika current_name None
+    group: String,
+    param_state: TableState,
+    header_state: TableState,
+    param_col: Col,
+    header_col: Col,
+    cell_editor: Input,
+    response_scroll: u16,
+    response_hscroll: u16,
+    response_wrap: bool,
+    response_view_height: u16,
+    body_scroll: u16,
+    body_view_height: u16,
+}
+```
+
+### 4.3 State `App`
 
 ```rust
 struct App {
     focus: Focus,
-    mode: Mode,
-    method: Method,
-    url: Input,                 // tui_input::Input
-    params: Vec<Row>,
-    headers: Vec<Row>,
-    body: TextArea<'static>,    // ratatui_textarea::TextArea
-    tab: RequestTab,
-    cell_editor: Input,         // buffer untuk sel tabel yang sedang diedit
-    edit_pos: Option<(usize, Col)>,
-    save_name: Input,
+    tabs: Vec<RequestPane>,     // minimal satu; tidak pernah kosong
+    active_tab: usize,
     collections: Vec<Collection>,
+    group_filter: Option<String>, // None = All
     sidebar_state: ListState,
-    current_name: Option<String>, // nama koleksi yang dimuat; None = request baru
-    response: Option<ResponseData>,
     status: Option<StatusMessage>,
     spinner_tick: usize,
     quit: bool,
-    abort_handle: Option<tokio::task::AbortHandle>,
+    save_dialog: Option<SaveDialog>,
+    confirm: Option<ConfirmKind>,
+    import_dialog: Option<ImportDialog>,
 }
-struct StatusMessage { text: String, level: StatusLevel, expires_at: Option<Instant> }
-enum StatusLevel { Info, Success, Error }
+struct SaveDialog { name: Input, group: Input, field: SaveField }
+struct ImportDialog { input: Input }
 ```
 
 Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil. Mengedit builder tidak mengubah `current_name`.
 
-### 4.3 Konstanta
+### 4.4 Konstanta
 
 | Konstanta | Nilai |
 |---|---|
@@ -170,9 +193,10 @@ Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil
 | `MAX_BINARY_PREVIEW` | 4 KiB |
 | `SPINNER_INTERVAL` | 100 ms |
 | `SIDEBAR_WIDTH` | 28 kolom |
-| `MIN_TERMINAL` | 60 × 20 |
+| `MIN_TERMINAL` | 60 × 24 |
 | `MAX_SAVE_NAME` | 80 karakter |
 | `REDIRECT_LIMIT` | 10 |
+| `DEFAULT_GROUP` | `"General"` |
 
 ---
 
@@ -183,24 +207,24 @@ Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil
 - `url` adalah base URL. Params **tidak** di-parse balik dari URL.
 - Saat kirim: parse dengan `reqwest::Url::parse`. Gagal → error, tidak ada network call.
 - Untuk setiap baris params dengan `enabled == true` dan `key.trim()` tidak kosong, append berurutan memakai `query_pairs_mut().append_pair(key, value)`.
-- Encoding mengikuti `application/x-www-form-urlencoded` (spasi menjadi `+`). Ini perilaku yang diuji.
+- Encoding mengikuti `application/x-www-form-urlencoded` (spasi menjadi `+`).
 - Jika URL sudah mengandung `?`, params tetap ditambahkan dengan `&`.
 - Duplikat key diizinkan dan dipertahankan urutannya.
-- Baris dengan key kosong diabaikan saat kirim dan saat simpan.
+- Baris dengan key kosong diabaikan saat kirim dan dibuang saat simpan.
 
 ### 5.2 Headers
 
 - Baris dengan `enabled == false` atau key kosong diabaikan.
 - Nama header dicocokkan case-insensitive untuk default.
-- Default: jika body non-kosong dan method `POST`/`PUT`/`PATCH`, tambahkan `Content-Type: application/json` **hanya jika** user belum menetapkan `Content-Type` (case-insensitive).
-- Header user menimpa default. Duplikat nama header dari user: baris terakhir menang, baris sebelumnya diabaikan (tidak dikirim ganda).
+- Default: jika body non-kosong dan method `POST`/`PUT`/`PATCH`, tambahkan `Content-Type: application/json` hanya jika user belum menetapkan `Content-Type`.
+- Header user menimpa default. Duplikat nama header dari user: baris terakhir menang.
 - Nama/nilai header invalid → blokir kirim, tampilkan error.
 - User-Agent: `rpost/<CARGO_PKG_VERSION>`.
 
 ### 5.3 Body
 
 - Body dikirim hanya untuk `POST`, `PUT`, `PATCH`.
-- `GET` dan `DELETE` mengabaikan body (tidak error, tidak dikirim).
+- `GET` dan `DELETE` mengabaikan body.
 - Jika body non-kosong dan `Content-Type` efektif mengandung `application/json`:
   - Parse dengan `serde_json::from_str::<serde_json::Value>`.
   - Gagal → blokir kirim, tampilkan `JSON body tidak valid: <error>`.
@@ -219,92 +243,95 @@ Client::builder()
     .build()?
 ```
 
-Alur kirim (semua validasi sebelum spawn):
+Alur kirim:
 
-1. Jika `mode == Loading` → abaikan. Jika URL kosong → banner error, tanpa network call.
+1. Jika pane aktif tidak `Normal` → abaikan. Jika URL kosong → banner error.
 2. Parse URL → append params.
 3. Bangun headers.
 4. Validasi body.
-5. Set `mode = Loading`, catat `Instant::now()`, `spawn` task.
-6. Task mengembalikan `ResponseData` lewat `mpsc`.
-7. Di UI: set `response`, `mode = Normal`, `abort_handle = None`.
+5. Set `mode = Loading`, catat `Instant::now()`, `spawn` task dengan `tab_id`.
+6. Task mengirim `(tab_id, ResponseData)` lewat `mpsc`.
+7. UI mencari pane dengan `id == tab_id`; set response dan `mode = Normal`.
 
-Pembatalan: `Esc` saat `Loading` memanggil `AbortHandle::abort()`, set `response` ke error `"Dibatalkan"`, `mode = Normal`.
+Pembatalan: `Esc` saat `Loading` meng-abort task pane aktif, set response `"Dibatalkan"`, `mode = Normal`.
 
 ### 5.5 Pemrosesan Response
 
 Dilakukan di task async, bukan di UI thread:
 
-1. Baca body per chunk hingga `MAX_RESPONSE_BYTES`. Jika melebihi, berhenti dan set `truncated = true`.
+1. Baca body per chunk hingga `MAX_RESPONSE_BYTES`; lebih dari itu set `truncated = true`.
 2. `size_bytes` = jumlah byte yang dibaca (setelah dekompresi gzip).
 3. `duration_ms` = waktu dari sebelum `send()` sampai chunk terakhir dibaca/dipotong.
 4. Status = status final setelah redirect.
 5. Klasifikasi:
    - Body valid UTF-8:
-     - Jika `Content-Type` mengandung `json` (case-insensitive) **atau** body berhasil di-parse sebagai JSON:
+     - Jika `Content-Type` mengandung `json` (case-insensitive) atau body berhasil di-parse sebagai JSON:
        - Jika `size_bytes <= MAX_PRETTY_BYTES` → `serde_json::to_string_pretty`.
-       - Jika lebih besar → teks mentah, `is_json = true`, tanpa pretty-print.
+       - Jika lebih besar → teks mentah, `is_json = true`.
      - Selain itu → teks mentah.
-   - Body bukan UTF-8 → `is_binary = true`, render hex dump maksimum `MAX_BINARY_PREVIEW` byte dengan format `OFFSET  HEX  ASCII`.
-6. Error network/timeout/TLS → `status = None`, `error = Some(pesan)`, `rendered` kosong, `duration_ms` tetap diisi.
+   - Body bukan UTF-8 → `is_binary = true`, hex dump maksimum `MAX_BINARY_PREVIEW` byte.
+6. Error network/timeout/TLS → `status = None`, `error = Some(pesan)`, `duration_ms` tetap diisi.
 
-`ResponseData` yang dikirim ke UI sudah berisi `rendered`; UI tidak melakukan parsing JSON.
+### 5.6 Import curl
 
-### 5.6 Error yang Harus Ditangani
+Perintah `I` membuka dialog satu baris. `Enter` memanggil `curl::parse`; hasilnya menjadi tab baru dengan title `Imported`. `Esc` membatalkan. Parser mendukung:
 
-| Kondisi | Perilaku |
-|---|---|
-| URL tidak valid | Error di panel response, tanpa network call |
-| DNS/koneksi/TLS gagal | Error di panel response |
-| Timeout 30 s | Error `"Timeout 30 detik"` |
-| Body bukan JSON valid | Blokir kirim, banner error |
-| Header invalid | Blokir kirim, banner error |
-| Response > 10 MiB | Tampilkan yang terbaca + `"(dipotong)"` |
-| Response binary | Hex preview + ukuran |
-| File storage korup | Backup + mulai kosong + banner |
-
-Tidak boleh ada `panic!`, `unwrap()` pada input user, atau `todo!()`.
+- `curl` opsional; URL posisional atau `--url`.
+- `-X/--request`, `-H/--header`, `-d/--data/--data-raw/--data-binary/--data-urlencode`, `--json`.
+- `-G/--get` memindahkan data ke params.
+- `-u/--user` → `Authorization: Basic ...` (base64 internal).
+- `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (hanya `name=value`).
+- Kutip tunggal/ganda, escape backslash, line continuation `\`.
+- Flag umum yang diabaikan: `-s`, `-S`, `-L`, `-k`, `-v`, `-i`, `--compressed`, `--http2`.
+- Ditolak dengan pesan: `-F/--form`, `-I/--head`, `-T/--upload-file`, `-K/--config`, data `@file`.
+- Body data tanpa header → `Content-Type: application/x-www-form-urlencoded`.
+- `--json` → body JSON + `Content-Type: application/json`.
+- `-X GET`/`DELETE` dengan body → error (body akan diabaikan oleh client).
+- URL tanpa scheme → prefix `http://`.
 
 ---
 
 ## 6. Layout
 
-Jika lebar < 60 **atau** tinggi < 20: render satu pesan terpusat `Terminal terlalu kecil (min 60x20)` dan tetap tangani `q`/`Ctrl+C`.
+Jika lebar < 60 **atau** tinggi < 24: render `Terminal terlalu kecil (min 60x24)` dan tetap tangani `q`/`Ctrl+C`.
 
 ```
 Root (vertical):        [ Min(0) body, Length(1) footer ]
 ├─ body (horizontal):   [ Length(28) sidebar, Min(0) main ]
-│  └─ main (vertical):  [ Percentage(45) request, Min(8) response ]
-│     ├─ request:       block border; inner [ Length(1) method+url,
-│     │                                      Length(1) tab bar,
-│     │                                      Min(0) tab content ]
-│     └─ response:      block border; inner [ Length(1) meta,
-│                                             Min(0) body ]
+│  └─ main (vertical):  [ Length(1) request-tab bar,
+│                         Percentage(45) request,
+│                         Min(8) response ]
+│     ├─ request:       inner [ Length(3) method+URL,
+│     │                         Length(1) section tabs,
+│     │                         Min(0) section content ]
+│     └─ response:      inner [ Length(1) meta, Min(0) body ]
 └─ footer:              status/kunci kontekstual
 ```
 
-- Sidebar: list koleksi, satu baris per item: `METHOD  name — url`; bagian URL dipotong sesuai lebar. Item terpilih di-highlight. Jika kosong: `Belum ada koleksi (s untuk simpan)`.
-- Method + URL: `[ Length(7) method ][ Min(0) URL ]`. Fokus aktif diberi border/warna.
-- Tab bar: `Params | Headers | Body`; tab aktif di-highlight; Enter pada tab memindah fokus ke konten.
-- Tabel Params/Headers: kolom `[ Length(3) enabled ][ Percentage(40) key ][ Min(0) value ]`. Baris header tabel: `on`, `Key`, `Value`.
-- Body: `TextArea` mengisi area, dengan border fokus.
-- Response meta: `200 · 123 ms · 4.2 KiB` atau `ERROR · 30001 ms`.
-- Saat `Loading`: response lama tetap tampil; meta menampilkan `Mengirim…`, footer kanan `⠋ Mengirim… · Esc batalkan`. Spinner maju setiap tick 100 ms.
-- Response body: scroll vertikal/horizontal; wrap bisa di-toggle. Jika belum ada response, tampilkan hint `Ctrl+S untuk mengirim request`.
-- Footer: kiri status message (warna sesuai level), kanan hint kunci sesuai mode/fokus.
-- Popup simpan/konfirmasi: `Clear` + block terpusat, lebar `min(60, 80% terminal)`.
+- Sidebar title: `Collections [All]` atau `Collections [<group>]`.
+- Item sidebar: `[Group] METHOD name — url` saat filter All; `[Group]` disembunyikan saat filter group. URL dipotong sesuai lebar.
+- Group filter: `[` / `]` saat fokus Sidebar. Urutan: `All`, lalu nama group terurut.
+- Request tab bar: satu tab per `RequestPane`; judul = `current_name` / `draft_title` / `New request`; spinner di depan jika tab sedang loading.
+- Method dan URL adalah dua block ber-border terpisah, masing-masing berjudul `Method` dan `URL`.
+- URL kosong dan tidak diedit menampilkan placeholder `https://api.example.com/...`.
+- Bagian request: `Params | Headers | Body`.
+- Tabel Params/Headers: `[ Length(3) enabled ][ Percentage(40) key ][ Min(0) value ]`.
+- Response meta: `200 · 4 ms · 52 B · JSON` atau `ERROR · 30001 ms`.
+- Saat loading: response lama tetap tampil; meta `⠋ Mengirim…`.
+- Footer: status di kiri, hint kunci di kanan.
+- Popup:
+  - Simpan: `Name` dan `Group` (dua field), hint `Tab ganti field · Enter simpan · Esc batal`.
+  - Import: satu input curl + hint.
+  - Konfirmasi: hapus/timpa, `y`/`n`.
 
 Warna:
 
 | Elemen | Warna |
 |---|---|
-| 1xx | `Blue` |
-| 2xx | `Green` |
-| 3xx | `Cyan` |
-| 4xx | `Yellow` |
-| 5xx | `Red` |
+| 1xx / 2xx / 3xx / 4xx / 5xx | `Blue` / `Green` / `Cyan` / `Yellow` / `Red` |
 | Error / tanpa status | `Red` |
 | Border fokus | `Cyan` |
+| Border edit | `Yellow` |
 | Border tidak fokus | `DarkGray` |
 | Status sukses / info / error | `Green` / `Gray` / `Red` |
 | Loading | `Yellow` |
@@ -313,107 +340,101 @@ Warna:
 
 ## 7. Mode & Keybindings
 
-### 7.1 State machine
+### 7.1 Mode
 
-```mermaid
-stateDiagram-v2
-  [*] --> Normal
-  Normal --> Editing: i / Enter pada target
-  Editing --> Normal: Esc (simpan buffer)
-  Editing --> Normal: Tab (simpan lalu pindah)
-  Normal --> Loading: Ctrl+S / F5
-  Editing --> Loading: Ctrl+S / F5 (simpan lalu kirim)
-  Loading --> Normal: hasil / error
-  Loading --> Normal: Esc (abort)
-  Normal --> Confirm: d di Sidebar / nama bentrok saat simpan
-  Confirm --> Normal: y / n / Esc
-  Normal --> [*]: q / Ctrl+C
-```
+- `PaneMode` dimiliki **per tab**: `Normal`, `Editing(target)`, `Loading`.
+- `SaveDialog`, `ImportDialog`, dan `Confirm` adalah overlay global dan menang atas keybinding pane.
+- `Ctrl+C` keluar dari mana pun, meng-abort semua request, dan merestore terminal.
+- `q` hanya di `Normal` tanpa overlay.
+- `Esc`: `Editing` → commit + `Normal`; `Loading` → abort; `Confirm` → batal; `SaveDialog`/`ImportDialog` → batal; `Normal` → no-op.
 
-`Ctrl+C` keluar dari mode apa pun dan tetap merestore terminal. `q` hanya di `Normal`.
+### 7.2 Normal — global
 
-Semantik `Esc` per mode: `Editing` → commit buffer lalu `Normal`; `Loading` → abort; `Confirm` → batal; `Normal` → no-op. Pengecualian: `Esc` pada `Editing(SaveName)` **membatalkan** penyimpanan (tidak menulis apa pun).
+| Kunci | Aksi |
+|---|---|
+| `Tab` / `Shift+Tab` | Siklus fokus: Sidebar → Method → Url → Sections → RequestContent → Response |
+| `Ctrl+S` / `F5` | Kirim request tab aktif |
+| `s` | Buka dialog simpan |
+| `q` | Keluar |
+| `n` | Tab request baru (blank) |
+| `x` atau `Ctrl+W` | Tutup tab aktif; jika habis, buat tab blank |
+| `I` | Buka dialog import curl |
+| `Ctrl+Left` / `Ctrl+Right` | Tab request sebelumnya / berikutnya |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | Alias tab sebelumnya / berikutnya |
+| `Esc` | No-op |
 
-### 7.2 Normal
+### 7.3 Normal — per fokus
 
 | Fokus | Kunci | Aksi |
 |---|---|---|
-| Global | `Tab` / `Shift+Tab` | Siklus fokus: Sidebar → Method → URL → Tabs → RequestContent → Response |
-| Global | `Ctrl+S` / `F5` | Kirim (commit edit aktif lebih dulu) |
-| Global | `s` | Buka editor nama koleksi (prefill `current_name`) |
-| Global | `q` | Keluar |
-| Global | `Esc` | `Normal`: no-op (lihat semantik per mode di §7.1) |
-| Sidebar | `Up`/`Down` atau `j`/`k` | Pindah item |
-| Sidebar | `Enter` | Muat koleksi; set `current_name` |
+| Sidebar | `Up`/`Down`, `j`/`k` | Pindah item |
+| Sidebar | `Enter` | Buka koleksi: reuse tab dengan `current_name` sama, atau buat tab baru |
 | Sidebar | `d` | Konfirmasi hapus koleksi |
-| Method | `Left`/`Right` atau `m` | Siklus method: GET → POST → PUT → PATCH → DELETE → GET |
-| URL | `i`/`Enter` | Edit URL |
-| URL | `m` | Siklus method |
-| Tabs | `Left`/`Right` atau `h`/`l` | Pindah tab Params/Headers/Body |
-| Tabs | `Enter` | Fokus ke konten tab |
+| Sidebar | `[` / `]` | Siklus filter group |
+| Method | `Left`/`Right`, `m` | Siklus method |
+| Url | `i`/`Enter` | Edit URL |
+| Url | `m` | Siklus method |
+| Sections | `Left`/`Right`, `h`/`l` | Pindah Params/Headers/Body |
+| Sections | `Enter` | Fokus ke konten |
 | Params/Headers | `Up`/`Down` | Pindah baris |
 | Params/Headers | `Left`/`Right` | Pindah kolom Key/Value |
 | Params/Headers | `i`/`Enter` | Edit sel |
-| Params/Headers | `a` | Tambah baris kosong (enabled) di bawah baris terpilih; jika tabel kosong, tambah baris pertama |
-| Params/Headers | `d` | Hapus baris terpilih (tanpa konfirmasi) |
-| Params/Headers | `Space` | Toggle enabled baris terpilih |
+| Params/Headers | `a` | Tambah baris (enabled) |
+| Params/Headers | `d` | Hapus baris |
+| Params/Headers | `Space` | Toggle enabled |
 | Body | `i`/`Enter` | Mulai edit body |
 | Body (tidak edit) | `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Scroll preview |
-| Response | `j`/`k` atau `Up`/`Down` | Scroll satu baris |
-| Response | `PgUp`/`PgDn` | Scroll satu layar |
-| Response | `g`/`G` | Ke atas / ke bawah |
-| Response | `h`/`l` atau `Left`/`Right` | Scroll horizontal (saat wrap off) |
+| Response | `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Scroll vertikal |
+| Response | `h`/`l` | Scroll horizontal (wrap off) |
 | Response | `w` | Toggle wrap |
-| Confirm | `y`/`Enter` | Konfirmasi |
-| Confirm | `n`/`Esc` | Batal |
+| Confirm | `y`/`Enter` / `n`/`Esc` | Konfirmasi / batal |
 
-### 7.3 Editing
+### 7.4 Editing
 
 | Target | Kunci | Aksi |
 |---|---|---|
-| URL / sel tabel / nama | Karakter, `Backspace`, `Delete`, `Left`/`Right`, `Home`/`End` | Diedit oleh `tui-input` |
-| URL / sel tabel / nama | `Enter` | Commit, kembali `Normal` |
+| URL / sel tabel | Karakter, `Backspace`, `Delete`, `Left`/`Right`, `Home`/`End` | Diedit oleh `tui-input` |
+| URL / sel tabel | `Enter` | Commit, kembali `Normal` |
 | URL / sel tabel | `Esc` | Commit, kembali `Normal` |
-| Nama koleksi | `Esc` | Batal simpan, kembali `Normal` (buffer dibuang) |
-| URL | `Tab` / `Shift+Tab` | Commit, fokus ke `Tabs` / kembali ke `Method` |
-| Sel tabel | `Tab` / `Shift+Tab` | Commit, kolom berikutnya/sebelumnya; dari `Value` baris terakhir → `Normal` (tetap di tabel) |
-| Nama koleksi | `Tab` / `Shift+Tab` | Commit dan jalankan alur simpan (sama dengan `Enter`) |
+| URL | `Tab` / `Shift+Tab` | Commit, fokus Sections / Method |
+| Sel tabel | `Tab` / `Shift+Tab` | Commit, kolom berikutnya/sebelumnya; dari `Value` baris terakhir → `Normal` |
 | Body | Semua kunci teks, `Enter` | Diedit oleh `TextArea`; `Enter` = baris baru |
-| Body | `Esc` | Commit isi, kembali `Normal` |
-| Body | `Tab` | Commit, pindah fokus |
-| Semua | `Ctrl+S` / `F5` | Commit, lalu kirim |
+| Body | `Esc` | Commit, kembali `Normal` |
+| Body | `Tab` | Commit, fokus Sections |
+| Semua | `Ctrl+S` / `F5` | Commit lalu kirim |
 | Semua | `Ctrl+C` | Keluar aplikasi |
 
-Catatan:
-- `Esc` **menyimpan** buffer, bukan rollback. Tidak ada undo.
-- Saat masuk edit sel, isi sel disalin ke `cell_editor`; saat commit, ditulis balik ke baris.
-- Sel yang diedit di-highlight; kursor terlihat hanya saat `Editing`.
-- `Enter` di Sidebar memuat koleksi; `Enter` di tabel mengedit sel; tidak ada alias ganda.
+`Esc` menyimpan buffer, bukan rollback. Saat masuk edit sel, isi sel disalin ke `cell_editor`; saat commit ditulis balik.
 
-### 7.4 Simpan & Hapus
+### 7.5 Dialog simpan
 
-- `s` → `Editing(SaveName)`, prefill nama saat ini.
-  - Nama di-trim; kosong atau > 80 karakter → banner error, tetap di editor.
-  - Nama belum ada → tambah koleksi baru di akhir.
-  - Nama sama dengan `current_name` → timpa di tempat.
-  - Nama sudah ada tapi berbeda → `Confirm(OverwriteCollection(name))`. `y` menimpa; `n`/`Esc` kembali ke editor nama dengan buffer utuh.
-  - Berhasil → `current_name = Some(name)`, banner sukses, kursor sidebar ke item tersebut.
-- `d` di Sidebar → `Confirm(DeleteCollection(idx))`; `y` menghapus dan langsung persist. Jika koleksi yang dihapus adalah `current_name`, set `current_name = None`; isi builder tidak berubah. Kursor sidebar dijepit ke item terakhir.
+- `s` → `SaveDialog` dengan `Name` (prefill `current_name`) dan `Group` (prefill group pane / `General`).
+- `Tab`/`Shift+Tab` ganti field; `Enter`/`Ctrl+S` simpan; `Esc` batal.
+- Nama di-trim; kosong atau > 80 karakter → error, tetap di dialog.
+- Group di-trim; kosong → `General`.
+- Nama belum ada → tambah koleksi.
+- Nama sama dengan `current_name` → timpa di tempat.
+- Nama sudah ada tapi berbeda → `Confirm(OverwriteCollection)`; `y` timpa, `n`/`Esc` kembali ke dialog.
+- Berhasil → set `current_name` + `group`, persist, filter sidebar ke `All`, pilih item, banner sukses.
+
+### 7.6 Group & hapus
+
+- Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
+- `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
 - Setiap perubahan koleksi langsung disimpan atomik. Gagal simpan → banner error; state in-memory tetap.
-- Request builder bersifat transien: keluar tidak meminta konfirmasi.
 
 ---
 
 ## 8. Storage
 
-### 8.1 Resolusi path (deterministik, berurutan)
+### 8.1 Resolusi path (deterministik)
 
-1. `RP_CONFIG` — dianggap path file penuh.
+1. `RP_CONFIG` — path file penuh.
 2. `XDG_CONFIG_HOME` → `<XDG_CONFIG_HOME>/rpost/collections.json`.
 3. `HOME` → `<HOME>/.config/rpost/collections.json`.
 4. Fallback → `./collections.json`.
 
-Tidak ada ekspansi `~` manual; hanya `HOME`. Fungsi resolusi harus pure dan menerima ketiga nilai sebagai parameter agar bisa diuji tanpa memodifikasi environment global.
+Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 
 ### 8.2 Schema
 
@@ -423,6 +444,7 @@ Tidak ada ekspansi `~` manual; hanya `HOME`. Fungsi resolusi harus pure dan mene
   "collections": [
     {
       "name": "Get users",
+      "group": "Demo",
       "method": "GET",
       "url": "https://api.example.com/users",
       "params": [{ "key": "page", "value": "1", "enabled": true }],
@@ -434,29 +456,27 @@ Tidak ada ekspansi `~` manual; hanya `HOME`. Fungsi resolusi harus pure dan mene
 }
 ```
 
-- `method` diserialisasi uppercase (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`).
-- `enabled` default `true` saat load jika field tidak ada.
-- `updated_at` = epoch milliseconds, diisi saat simpan.
-- Urutan koleksi = urutan insertion; update tidak memindahkan posisi.
-- Nama koleksi unik (case-sensitive). Duplikat saat load: entri terakhir menang.
-- Entri dengan method tidak dikenal: dilewati.
-- Baris params/headers dengan key kosong setelah trim: dibuang saat simpan dan diabaikan saat request.
+- `group` opsional saat load; default `General`. Group kosong setelah trim → `General`.
+- `method` uppercase.
+- `enabled` default `true`.
+- `updated_at` epoch milliseconds, diisi saat simpan.
+- Urutan koleksi = insertion; update tidak memindahkan posisi.
+- Nama unik case-sensitive; duplikat saat load: entri terakhir menang.
+- Entri dengan method tidak dikenal / nama kosong: dilewati.
+- Baris params/headers dengan key kosong: dibuang saat simpan, diabaikan saat request.
 
 ### 8.3 Load
 
 - File tidak ada → daftar kosong, bukan error.
-- JSON tidak valid / schema tidak cocok → rename file ke `collections.json.corrupt-<epoch_ms>`, mulai kosong, banner error berisi path backup.
-- `version` selain `1` → diperlakukan sebagai korup.
+- JSON tidak valid / schema tidak cocok / `version != 1` → rename ke `collections.json.corrupt-<epoch_ms>`, mulai kosong, banner error berisi path backup.
 
 ### 8.4 Save (atomik)
 
 1. `create_dir_all(parent)`.
 2. Tulis `collections.json.tmp` dengan `serde_json::to_vec_pretty`.
 3. `sync_all()`.
-4. `rename` ke path final (atomik pada filesystem yang sama).
-5. Gagal di langkah mana pun → hapus `.tmp` jika ada, banner error.
-
-Tidak perlu async; ukuran file dibatasi praktis oleh jumlah koleksi.
+4. `rename` ke path final.
+5. Gagal → hapus `.tmp` jika ada, banner error.
 
 ---
 
@@ -464,51 +484,59 @@ Tidak perlu async; ukuran file dibatasi praktis oleh jumlah koleksi.
 
 ### 9.1 Terminal guard
 
-- Masuk: `enable_raw_mode()` + `EnterAlternateScreen` + `Hide` cursor awal.
-- Pasang panic hook yang merestore terminal sebelum hook sebelumnya.
-- `Drop` guard: `disable_raw_mode()`, `LeaveAlternateScreen`, tampilkan cursor.
+- `try_init` crossterm: raw mode + alternate screen + panic hook yang merestore terminal.
+- Jika `try_init` gagal, panggil `restore()` sebelum return error.
+- Setelah loop (normal/error), panggil `restore()`.
 - Jangan mengaktifkan mouse capture.
+- Tampilkan kursor hanya saat ada input aktif (`Editing`, `SaveDialog`, `ImportDialog`).
 
 ### 9.2 Loop
 
 ```rust
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _guard = TerminalGuard::new()?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
     let client = http::build_client()?;
+    let loaded = storage::load(&storage::default_path());
+    let mut app = App::new(store_path, loaded.collections, loaded.warning);
+    let mut terminal = ratatui::try_init()?;
+    let result = run(&mut terminal, &client, &mut app).await;
+    ratatui::restore();
+    result
+}
+
+async fn run(...) -> anyhow::Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let mut app = App::new();
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
-
     loop {
+        if app.needs_cursor() { terminal.show_cursor()?; } else { terminal.hide_cursor()?; }
+        terminal.draw(|f| ui::draw(f, app))?;
         tokio::select! {
             maybe_ev = events.next() => match maybe_ev {
-                Some(Ok(ev)) => app.handle_event(ev, &client, &tx),
+                Some(Ok(ev)) => app.handle_event(&ev, &client, &tx),
                 Some(Err(e)) => return Err(e.into()),
                 None => break,
             },
-            Some(msg) = rx.recv() => app.handle_http(msg),
+            Some((tab_id, response)) = rx.recv() => app.handle_response(tab_id, response),
             _ = tick.tick() => app.tick(),
         }
         if app.quit { break; }
-        terminal.draw(|f| ui::draw(f, &mut app))?;
     }
+    app.abort_all();
     Ok(())
 }
 ```
 
 - `EventStream` butuh `futures::StreamExt`.
-- Kirim: `tokio::spawn` dengan clone `Client` + snapshot request; simpan `AbortHandle`.
+- `tokio::spawn` membawa snapshot request + `tab_id`; simpan `AbortHandle` per pane.
 - Tick 100 ms untuk spinner dan expiry status message.
 - Redraw setiap event/tick.
-- Kursor: panggil `frame.set_cursor_position(...)` hanya saat `Editing`; untuk Body gunakan posisi kursor `TextArea`. Panggil `terminal.show_cursor()` saat `Editing` dan `terminal.hide_cursor()` saat tidak.
+- Body cursor memakai `TextArea::screen_cursor`; input line memakai `visual_scroll`/`visual_cursor`.
 
 ### 9.3 Status message
 
 - Sukses/info: hilang setelah 3 detik.
-- Error: bertahan sampai aksi sukses berikutnya atau diganti error lain.
+- Error: bertahan sampai diganti.
 - Ditampilkan di footer kiri; hint kunci di kanan.
 
 ---
@@ -528,51 +556,30 @@ cargo test
 
 | Modul | Kasus |
 |---|---|
-| `storage` | Round-trip save/load; file hilang; file korup → backup + kosong; path resolution (RP_CONFIG/XDG/HOME/fallback); tidak ada `.tmp` tersisa |
-| `http` | Params berurutan + encoding spasi/`&`/unicode; URL sudah punya `?`; header default hanya saat body ada; user override `Content-Type`; baris disabled/kosong diabaikan; validasi JSON; siklus method |
-| `http` | Format response: JSON pretty; non-JSON mentah; UTF-8 invalid → hex; > 1 MiB tidak di-pretty; truncation flag |
-| `ui` atau `model` | Mapping warna status untuk 1xx/2xx/3xx/4xx/5xx/error |
+| `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp` |
+| `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; filter group; simpan group; overwrite confirm; import membuat tab |
+| `curl` | `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, `@file`/multipart ditolak |
+| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size |
 
-Test tidak menambah dev-dependency. Gunakan `std::env::temp_dir()` + nama unik (PID + nanos) dan bersihkan di akhir.
-
-### 10.3 Smoke test manual
+### 10.3 Smoke test PTY
 
 | Skenario | Ekspektasi |
 |---|---|
-| `GET https://httpbin.org/get` | 200 hijau, JSON pretty |
-| `POST https://httpbin.org/post` + `{"a":1}` | 200, body echo |
-| `GET https://httpbin.org/status/404` | 404 kuning |
-| `GET https://httpbin.org/status/500` | 500 merah |
-| `GET https://httpbin.org/html` | Teks mentah, bukan error |
-| `GET https://httpbin.org/delay/5`, lalu `Esc` | Dibatalkan, mode Normal |
-| URL `foo` | Error tanpa network call |
-| Body `{bad}` + Content-Type JSON | Diblokir dengan pesan |
-| Resize ke 59×19 | Pesan terminal terlalu kecil |
-| Simpan koleksi, restart `rp` | Koleksi muncul kembali |
-| Rusak file JSON, restart | Backup `.corrupt-*`, daftar kosong, banner |
-
-### 10.4 Definisi selesai
-
-- Keempat perintah di §10.1 lulus tanpa warning.
-- `target/debug/rp` ada dan bisa dijalankan.
-- Semua baris smoke test berperilaku sesuai tabel.
-- Tidak ada `todo!()`, `unimplemented!()`, `panic!` untuk input user, atau `unwrap()` pada data eksternal.
-- Hanya satu binary yang dihasilkan: `rp`.
+| Startup | `Method`, `URL`, `Collections [All]`, `New request` tampil |
+| Import curl | `I` → paste → Enter → tab `Imported`, method/URL/body terisi |
+| Simpan group | `s` → name → Tab → group → Enter → badge `[Group]` di sidebar |
+| Tab kedua | `n` → URL → `s` → simpan → dua tab request |
+| Filter group | `[`/`]` → title `Collections [<group>]` dan isi berubah |
+| Buka + kirim | Enter di sidebar → `Ctrl+S` → `200` + JSON |
+| Tutup tab | `x` → tab berkurang, minimal satu tab |
+| Abort/timeout | `Esc` → `Dibatalkan`; endpoint menggantung → `Timeout 30 detik` |
+| Ukuran terminal | 50×15 → pesan minimum |
+| Restore | Keluar → alt-screen ditinggalkan |
 
 ---
 
 ## 11. Instruksi Eksekusi
-
-```sh
-cargo new rpost --bin
-cd rpost
-mkdir -p src
-```
-
-1. Ganti `Cargo.toml` dengan isi §2.
-2. Buat `src/model.rs`, `src/app.rs`, `src/ui.rs`, `src/http.rs`, `src/storage.rs`, dan ganti `src/main.rs` sesuai tanggung jawab §3.
-3. Implementasikan seluruh perilaku §4–§9 tanpa placeholder.
-4. Jalankan:
 
 ```sh
 cargo fmt --all
@@ -582,20 +589,20 @@ cargo build
 cargo run
 ```
 
-5. Verifikasi dengan smoke test §10.3.
-
 ---
 
 ## 12. Acceptance Criteria
 
-- [ ] `cargo fmt --all --check` lulus.
-- [ ] `cargo clippy --all-targets -- -D warnings` lulus.
-- [ ] `cargo build` menghasilkan tepat satu binary `rp`.
-- [ ] `cargo test` lulus, termasuk kasus storage, params, headers, dan format response.
-- [ ] Semua keybinding di §7 bekerja sesuai mode/fokus, tanpa konflik.
-- [ ] `Esc` saat `Loading` membatalkan request dan mengembalikan mode `Normal`.
-- [ ] Timeout 30 detik terpicu pada endpoint yang menggantung.
-- [ ] Response non-JSON dan binary tidak membuat aplikasi panic.
+- [ ] Keempat perintah §10.1 lulus.
+- [ ] Tepat satu binary: `rp`.
+- [ ] Sidebar menampilkan group dan filter `[`/`]` bekerja.
+- [ ] `s` menyimpan `Name` + `Group`; group default `General`.
+- [ ] `n`, `x`, `Ctrl+Left/Right` mengelola beberapa tab request.
+- [ ] Membuka koleksi yang sudah terbuka me-reuse tab; koleksi lain membuka tab baru.
+- [ ] Method dan URL punya block berlabel sendiri; placeholder URL tampil.
+- [ ] `I` mengimpor curl yang didukung dan menolak yang tidak didukung dengan pesan jelas.
+- [ ] Setiap tab punya response/loading sendiri; hasil HTTP kembali ke tab asal (`tab_id`).
+- [ ] `Esc` saat loading meng-abort hanya tab aktif.
+- [ ] Timeout 30 detik, response non-JSON/binary, dan min-size tidak membuat panic.
+- [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic.
-- [ ] Koleksi bertahan setelah restart; file korup dipulihkan dengan backup.
-- [ ] Layout tetap valid pada 60×20; di bawah itu menampilkan pesan.

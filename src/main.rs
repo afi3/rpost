@@ -1,4 +1,5 @@
 mod app;
+mod curl;
 mod http;
 mod model;
 mod storage;
@@ -38,7 +39,7 @@ async fn run(terminal: &mut DefaultTerminal, client: &Client, app: &mut App) -> 
     let mut tick = tokio::time::interval(Duration::from_millis(100));
 
     loop {
-        if app.is_editing() {
+        if app.needs_cursor() {
             terminal.show_cursor()?;
         } else {
             terminal.hide_cursor()?;
@@ -51,7 +52,7 @@ async fn run(terminal: &mut DefaultTerminal, client: &Client, app: &mut App) -> 
                 Some(Err(err)) => return Err(err.into()),
                 None => break,
             },
-            Some(response) = rx.recv() => app.handle_response(response),
+            Some((tab_id, response)) = rx.recv() => app.handle_response(tab_id, response),
             _ = tick.tick() => app.tick(),
         }
 
@@ -60,5 +61,6 @@ async fn run(terminal: &mut DefaultTerminal, client: &Client, app: &mut App) -> 
         }
     }
 
+    app.abort_all();
     Ok(())
 }

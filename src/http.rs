@@ -141,6 +141,10 @@ fn prepare(spec: &RequestSpec) -> Result<PreparedRequest, String> {
     let mut url =
         reqwest::Url::parse(&spec.url).map_err(|err| format!("URL tidak valid: {err}"))?;
 
+    if spec
+        .params
+        .iter()
+        .any(|row| row.enabled && !row.key.trim().is_empty())
     {
         let mut pairs = url.query_pairs_mut();
         for row in &spec.params {
@@ -316,6 +320,12 @@ mod tests {
 
         let prepared = prepare(&request).unwrap();
         assert_eq!(prepared.url.query(), Some("x=1&q=a+b%26c&q=second"));
+    }
+
+    #[test]
+    fn empty_params_do_not_add_a_question_mark() {
+        let prepared = prepare(&spec("https://example.com/a")).unwrap();
+        assert_eq!(prepared.url.as_str(), "https://example.com/a");
     }
 
     #[test]

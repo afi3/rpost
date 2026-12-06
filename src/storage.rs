@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Collection, now_ms};
+use crate::model::{Collection, default_group, now_ms};
 
 const FILE_NAME: &str = "collections.json";
 const VERSION: u32 = 1;
@@ -141,6 +141,10 @@ fn decode(values: Vec<serde_json::Value>) -> (Vec<Collection>, usize) {
         match serde_json::from_value::<Collection>(value) {
             Ok(mut collection) => {
                 collection.name = collection.name.trim().to_string();
+                collection.group = collection.group.trim().to_string();
+                if collection.group.is_empty() {
+                    collection.group = default_group();
+                }
                 if collection.name.is_empty() {
                     skipped += 1;
                     continue;
@@ -163,6 +167,10 @@ fn decode(values: Vec<serde_json::Value>) -> (Vec<Collection>, usize) {
 
 fn clean_collection(collection: &Collection) -> Collection {
     let mut cleaned = collection.clone();
+    cleaned.group = cleaned.group.trim().to_string();
+    if cleaned.group.is_empty() {
+        cleaned.group = default_group();
+    }
     cleaned.params.retain(|row| !row.key.trim().is_empty());
     cleaned.headers.retain(|row| !row.key.trim().is_empty());
     cleaned
@@ -200,6 +208,7 @@ mod tests {
     fn sample(name: &str) -> Collection {
         Collection {
             name: name.to_string(),
+            group: "General".to_string(),
             method: Method::Post,
             url: "https://example.com/api".to_string(),
             params: vec![Row {
@@ -269,6 +278,7 @@ mod tests {
         assert!(loaded.warning.is_none());
         assert_eq!(loaded.collections.len(), 1);
         assert_eq!(loaded.collections[0].name, "one");
+        assert_eq!(loaded.collections[0].group, "General");
         assert_eq!(loaded.collections[0].method, Method::Post);
         assert_eq!(loaded.collections[0].params.len(), 1);
         assert_eq!(loaded.collections[0].headers.len(), 1);
@@ -334,6 +344,25 @@ mod tests {
         assert_eq!(loaded.collections.len(), 1);
         assert_eq!(loaded.collections[0].url, "https://two.example");
         assert!(loaded.warning.unwrap().contains("2 koleksi dilewati"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_collection_without_group_defaults_to_general() {
+        let dir = temp_dir("legacy-group");
+        let path = dir.join("collections.json");
+        let data = serde_json::json!({
+            "version": 1,
+            "collections": [
+                {"name": "legacy", "method": "GET", "url": "https://legacy.example"}
+            ]
+        });
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+
+        let loaded = load(&path);
+        assert_eq!(loaded.collections.len(), 1);
+        assert_eq!(loaded.collections[0].group, "General");
 
         let _ = fs::remove_dir_all(dir);
     }

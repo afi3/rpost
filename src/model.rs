@@ -3,6 +3,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_GROUP: &str = "General";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Method {
@@ -46,7 +48,7 @@ impl fmt::Display for Method {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     #[serde(default)]
     pub key: String,
@@ -70,9 +72,15 @@ fn default_true() -> bool {
     true
 }
 
+pub fn default_group() -> String {
+    DEFAULT_GROUP.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Collection {
     pub name: String,
+    #[serde(default = "default_group")]
+    pub group: String,
     pub method: Method,
     pub url: String,
     #[serde(default)]
@@ -90,7 +98,7 @@ pub enum Focus {
     Sidebar,
     Method,
     Url,
-    Tabs,
+    Sections,
     RequestContent,
     Response,
 }
@@ -100,8 +108,8 @@ impl Focus {
         match self {
             Self::Sidebar => Self::Method,
             Self::Method => Self::Url,
-            Self::Url => Self::Tabs,
-            Self::Tabs => Self::RequestContent,
+            Self::Url => Self::Sections,
+            Self::Sections => Self::RequestContent,
             Self::RequestContent => Self::Response,
             Self::Response => Self::Sidebar,
         }
@@ -112,21 +120,21 @@ impl Focus {
             Self::Sidebar => Self::Response,
             Self::Method => Self::Sidebar,
             Self::Url => Self::Method,
-            Self::Tabs => Self::Url,
-            Self::RequestContent => Self::Tabs,
+            Self::Sections => Self::Url,
+            Self::RequestContent => Self::Sections,
             Self::Response => Self::RequestContent,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RequestTab {
+pub enum RequestSection {
     Params,
     Headers,
     Body,
 }
 
-impl RequestTab {
+impl RequestSection {
     pub fn index(self) -> usize {
         match self {
             Self::Params => 0,
@@ -172,7 +180,13 @@ pub enum EditTarget {
     ParamCell { row: usize, col: Col },
     HeaderCell { row: usize, col: Col },
     Body,
-    SaveName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneMode {
+    Normal,
+    Editing(EditTarget),
+    Loading,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,12 +195,10 @@ pub enum ConfirmKind {
     OverwriteCollection(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mode {
-    Normal,
-    Editing(EditTarget),
-    Loading,
-    Confirm(ConfirmKind),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveField {
+    Name,
+    Group,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,10 +303,10 @@ mod tests {
     }
 
     #[test]
-    fn tabs_cycle_both_directions() {
-        assert_eq!(RequestTab::Params.next(), RequestTab::Headers);
-        assert_eq!(RequestTab::Params.prev(), RequestTab::Body);
-        assert_eq!(RequestTab::Body.next(), RequestTab::Params);
+    fn sections_cycle_both_directions() {
+        assert_eq!(RequestSection::Params.next(), RequestSection::Headers);
+        assert_eq!(RequestSection::Params.prev(), RequestSection::Body);
+        assert_eq!(RequestSection::Body.next(), RequestSection::Params);
     }
 
     #[test]
