@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Collection, Method, RequestSection, Row, default_group, now_ms};
+use crate::model::{Collection, HistoryEntry, Method, RequestSection, Row, default_group, now_ms};
 
 const FILE_NAME: &str = "collections.json";
 const SESSION_FILE: &str = "session.json";
+const HISTORY_FILE: &str = "history.json";
 const VERSION: u32 = 1;
 const SESSION_VERSION: u32 = 1;
+const HISTORY_VERSION: u32 = 1;
 
 #[derive(Serialize)]
 struct StoreRef<'a> {
@@ -78,8 +80,74 @@ pub struct LoadedSession {
     pub warning: Option<String>,
 }
 
+pub struct LoadedHistory {
+    pub entries: Vec<HistoryEntry>,
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HistoryFile {
+    version: u32,
+    entries: Vec<HistoryEntry>,
+}
+
 pub fn session_path(store_path: &Path) -> PathBuf {
     store_path.with_file_name(SESSION_FILE)
+}
+
+pub fn history_path(store_path: &Path) -> PathBuf {
+    store_path.with_file_name(HISTORY_FILE)
+}
+
+pub fn load_history(path: &Path) -> LoadedHistory {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedHistory {
+                entries: Vec::new(),
+                warning: None,
+            };
+        }
+        Err(err) => {
+            return LoadedHistory {
+                entries: Vec::new(),
+                warning: Some(format!("Gagal membaca {}: {err}", path.display())),
+            };
+        }
+    };
+
+    match serde_json::from_str::<HistoryFile>(&text) {
+        Ok(history) if history.version == HISTORY_VERSION => LoadedHistory {
+            entries: history.entries,
+            warning: None,
+        },
+        Ok(history) => {
+            let warning = corrupt_history(
+                path,
+                format!("Versi history {} tidak didukung", history.version),
+            );
+            LoadedHistory {
+                entries: Vec::new(),
+                warning: Some(warning),
+            }
+        }
+        Err(err) => {
+            let warning = corrupt_history(path, format!("File history tidak valid: {err}"));
+            LoadedHistory {
+                entries: Vec::new(),
+                warning: Some(warning),
+            }
+        }
+    }
+}
+
+pub fn save_history(path: &Path, entries: &[HistoryEntry]) -> Result<()> {
+    let data = serde_json::to_vec_pretty(&HistoryFile {
+        version: HISTORY_VERSION,
+        entries: entries.to_vec(),
+    })
+    .context("gagal serialisasi history")?;
+    write_atomic(path, &data)
 }
 
 pub fn default_path() -> PathBuf {
@@ -229,6 +297,14 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+fn corrupt_history(path: &Path, reason: String) -> String {
+    let backup = backup_path(path);
+    match fs::rename(path, &backup) {
+        Ok(()) => format!("{reason}; dibackup ke {}", backup.display()),
+        Err(err) => format!("{reason}; gagal membuat backup: {err}"),
+    }
 }
 
 fn corrupt_session(path: &Path, reason: String) -> String {
@@ -571,6 +647,83 @@ mod tests {
             group_filter: Some("Demo".to_string()),
             sidebar_query: "one".to_string(),
         }
+    }
+
+    fn sample_history() -> HistoryEntry {
+        HistoryEntry {
+            id: 7,
+            timestamp: 1_765_000_000_000,
+            method: Method::Post,
+            url: "https://example.com/items".to_string(),
+            params: vec![Row {
+                key: "page".to_string(),
+                value: "1".to_string(),
+                enabled: true,
+            }],
+            headers: vec![Row {
+                key: "Accept".to_string(),
+                value: "application/json".to_string(),
+                enabled: true,
+            }],
+            body: "{\"a\":1}".to_string(),
+            status: Some(201),
+            duration_ms: Some(42),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn history_roundtrip_preserves_entries() {
+        let dir = temp_dir("history-roundtrip");
+        let store = dir.join("collections.json");
+        let path = history_path(&store);
+        assert_eq!(path, dir.join("history.json"));
+
+        save_history(&path, &[sample_history()]).unwrap();
+        assert!(!dir.join("history.json.tmp").exists());
+        let loaded = load_history(&path);
+
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.entries.len(), 1);
+        let entry = &loaded.entries[0];
+        assert_eq!(entry.id, 7);
+        assert_eq!(entry.method, Method::Post);
+        assert_eq!(entry.url, "https://example.com/items");
+        assert_eq!(entry.status, Some(201));
+        assert_eq!(entry.duration_ms, Some(42));
+        assert_eq!(entry.body, "{\"a\":1}");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_history_loads_without_warning() {
+        let dir = temp_dir("history-missing");
+        let loaded = load_history(&dir.join("history.json"));
+        assert!(loaded.entries.is_empty());
+        assert!(loaded.warning.is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn invalid_history_is_backed_up_and_ignored() {
+        let dir = temp_dir("history-corrupt");
+        let path = dir.join("history.json");
+        fs::write(&path, b"not json").unwrap();
+
+        let loaded = load_history(&path);
+        assert!(loaded.entries.is_empty());
+        let warning = loaded.warning.unwrap();
+        assert!(warning.contains("tidak valid"));
+        assert!(!path.exists());
+        assert!(fs::read_dir(&dir).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("history.json.corrupt-")
+        }));
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

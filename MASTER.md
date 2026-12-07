@@ -25,6 +25,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
 - Penanda tab dirty, konfirmasi tutup/keluar, dan duplikasi tab.
 - Session restore: tab, builder yang belum disimpan, tab aktif, expanded group, filter group, dan query sidebar dipulihkan saat start.
+- Riwayat request: 100 entri terakhir, overlay `H`, buka entri ke tab baru, dan hapus entri.
 - Copy URL/body/response via OSC52 dan overlay bantuan `?`.
 
 ### 1.2 Non-goals (jangan diimplementasikan)
@@ -32,7 +33,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Auth UI (Bearer/Basic/API key), OAuth, cookie jar. Import `-u` hanya mengisi header Basic.
 - Multipart/form-data, upload/download file, import `curl -F/-T`.
 - Proxy, environment variables, variable interpolation.
-- Import/export Postman/OpenAPI, folder bertingkat, riwayat request.
+- Import/export Postman/OpenAPI, folder bertingkat.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
 - Syntax highlighting, plugin, pengaturan UI.
 
@@ -186,6 +187,9 @@ struct App {
     groups: Vec<String>,          // group eksplisit, termasuk yang kosong
     expanded_groups: BTreeSet<String>,
     group_filter: Option<String>, // None = All
+    history: Vec<HistoryEntry>,   // maks 100, urut lama -> baru
+    history_open: bool,
+    history_state: ListState,
     sidebar_state: ListState,
     status: Option<StatusMessage>,
     spinner_tick: usize,
@@ -216,6 +220,7 @@ Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil
 | `SIDEBAR_WIDTH` | 28 kolom |
 | `MIN_TERMINAL` | 60 × 24 |
 | `MAX_SAVE_NAME` | 80 karakter |
+| `HISTORY_LIMIT` | 100 entri |
 | `REDIRECT_LIMIT` | 10 |
 | `DEFAULT_GROUP` | `"General"` |
 
@@ -365,6 +370,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
   - Export: preview perintah curl + hint copy/scroll.
   - Pindah group: daftar group + `+ Group baru…`, atau input group baru.
   - Rename group: input nama baru.
+  - Riwayat: daftar request, status, durasi, URL; hint buka/hapus/scroll.
   - Konfirmasi: hapus/timpa, `y`/`n`.
 
 Warna:
@@ -386,7 +392,7 @@ Warna:
 ### 7.1 Mode
 
 - `PaneMode` dimiliki **per tab**: `Normal`, `Editing(target)`, `Loading`.
-- `SaveDialog`, `ImportDialog`, dan `Confirm` adalah overlay global dan menang atas keybinding pane.
+- `SaveDialog`, `ImportDialog`, `ExportDialog`, `History`, `Help`, dan `Confirm` adalah overlay global dan menang atas keybinding pane.
 - `Ctrl+C` keluar dari mana pun, meng-abort semua request, dan merestore terminal.
 - `q` hanya di `Normal` tanpa overlay.
 - `Esc`: `Editing` → commit + `Normal`; `Loading` → abort; `Confirm` → batal; `SaveDialog`/`ImportDialog` → batal; `Normal` → no-op.
@@ -405,6 +411,7 @@ Warna:
 | `q` | Keluar; jika ada tab dirty, konfirmasi dulu |
 | `I` | Buka dialog import curl |
 | `E` | Buka preview export curl |
+| `H` | Buka/tutup riwayat request |
 | `y` | Copy URL/body/response sesuai fokus (OSC52) |
 | `?` | Buka/tutup overlay bantuan |
 | `Ctrl+Left` / `Ctrl+Right` | Tab request sebelumnya / berikutnya |
@@ -570,6 +577,17 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - `d` pada collection menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
 - Setiap perubahan langsung disimpan atomik. Gagal simpan → banner error; state in-memory tetap.
 
+### 7.15 Riwayat request
+
+- Setiap request dicatat saat dikirim: `id`, timestamp, method, URL, params, headers, body.
+- Saat response/abort datang, entry yang sama di-update dengan status, durasi, dan error.
+- Maksimal 100 entri; entri tertua dibuang.
+- `H` membuka overlay; entri terbaru terpilih. `j/k`, `PgUp`/`PgDn`, `g`/`G` memilih.
+- `Enter` membuka entry sebagai tab baru bertitel `History`, bertanda tidak dirty, fokus URL; response tidak ikut dipulihkan.
+- `d` menghapus entry terpilih; `Esc`/`H` menutup overlay.
+- Daftar disimpan langsung dan atomik ke `history.json` setiap kali request dicatat, selesai, di-abort, atau dihapus. Gagal simpan → banner error.
+- Status belum selesai tampil `—`; request error tampil `ERR`.
+
 ---
 
 ## 8. Storage
@@ -665,6 +683,14 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 - Save session memakai pola atomik §8.4 dan dilakukan setelah event loop berhenti (keluar normal atau `Ctrl+C`). Gagal simpan → peringatan stderr setelah terminal direstore.
 - `session.json` bukan sumber koleksi; perubahan koleksi tetap disimpan ke `collections.json`.
 
+### 8.6 History file
+
+- Path: `history.json` di direktori yang sama dengan `collections.json`.
+- Schema: `{ "version": 1, "entries": [HistoryEntry...] }`; entry berisi `id`, `timestamp`, `method`, `url`, `params`, `headers`, `body`, `status`, `duration_ms`, `error`.
+- File hilang → daftar kosong. JSON tidak valid / versi tidak didukung → backup `history.json.corrupt-<epoch_ms>`, mulai kosong, warning digabung dengan warning file lain.
+- Save memakai pola atomik §8.4. App membatasi 100 entri terbaru.
+- `history.json` bukan sumber koleksi/session.
+
 ---
 
 ## 9. Event Loop & Terminal
@@ -715,6 +741,7 @@ async fn run(...) -> anyhow::Result<()> {
 }
 ```
 
+- Sebelum spawn, `send` mencatat `HistoryEntry` dari `RequestSpec`; setelah response/abort, entry di-update.
 - `EventStream` butuh `futures::StreamExt`.
 - `tokio::spawn` membawa snapshot request + `tab_id`; simpan `AbortHandle` per pane.
 - Tick 100 ms untuk spinner dan expiry status message.
@@ -744,11 +771,11 @@ cargo test
 
 | Modul | Kasus |
 |---|---|
-| `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup |
+| `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/status |
 | `curl` | Import: `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
-| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay |
+| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay; history overlay |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
 ### 10.3 Smoke test PTY
@@ -775,6 +802,7 @@ cargo test
 | Sidebar search | `/` → `beta` → Enter → hanya Beta; Esc → semua group kembali |
 | Group manage | `r` rename → semua collection pindah nama; `d` pada group kosong → konfirmasi hapus |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
+| History | Kirim request → `H` → status/URL tampil → Enter → tab `History`; restart → entry tetap; `d` menghapus |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
@@ -813,6 +841,7 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] Timeout 30 detik, response non-JSON/binary, dan min-size tidak membuat panic.
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
 - [ ] Tab, builder dirty, tab aktif, expanded group, filter group, dan query sidebar dipulihkan setelah restart.
+- [ ] `H` menampilkan riwayat request dengan status/durasi/URL; Enter membuka tab baru; `d` menghapus entry; riwayat bertahan setelah restart.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
 - [ ] Klik URL/tab request/tab section/baris tabel/group sidebar dan wheel response bekerja.
 - [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.

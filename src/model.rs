@@ -290,6 +290,26 @@ impl ResponseData {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: u64,
+    pub timestamp: u64,
+    pub method: Method,
+    pub url: String,
+    #[serde(default)]
+    pub params: Vec<Row>,
+    #[serde(default)]
+    pub headers: Vec<Row>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub duration_ms: Option<u128>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

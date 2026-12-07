@@ -20,12 +20,13 @@ use tui_input::backend::crossterm::EventHandler;
 use crate::curl::{self, ImportedRequest};
 use crate::http::{self, RequestSpec};
 use crate::model::{
-    Col, Collection, ConfirmKind, DEFAULT_GROUP, EditTarget, Focus, Method, PaneMode,
+    Col, Collection, ConfirmKind, DEFAULT_GROUP, EditTarget, Focus, HistoryEntry, Method, PaneMode,
     RequestSection, ResponseData, ResponseView, Row, SaveField, StatusMessage, now_ms,
 };
 use crate::storage::{self, Session, SessionPane};
 
 const MAX_SAVE_NAME: usize = 80;
+const HISTORY_LIMIT: usize = 100;
 
 pub struct SaveDialog {
     pub name: Input,
@@ -119,6 +120,7 @@ pub struct RequestPane {
     pub response_view_height: u16,
     pub body_scroll: u16,
     pub body_view_height: u16,
+    pending_history: Option<u64>,
     abort_handle: Option<AbortHandle>,
 }
 
@@ -152,6 +154,7 @@ impl RequestPane {
             response_view_height: 1,
             body_scroll: 0,
             body_view_height: 1,
+            pending_history: None,
             abort_handle: None,
         }
     }
@@ -560,10 +563,15 @@ pub struct App {
     pub help_open: bool,
     pub help_scroll: u16,
     pub help_view_height: u16,
+    pub history: Vec<HistoryEntry>,
+    pub history_open: bool,
+    pub history_state: ListState,
+    pub history_view_height: u16,
     pub rename_group: Option<RenameGroupDialog>,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
+    next_history_id: u64,
     pub hit: HitAreas,
 }
 
@@ -599,10 +607,15 @@ impl App {
             help_open: false,
             help_scroll: 0,
             help_view_height: 1,
+            history: Vec::new(),
+            history_open: false,
+            history_state: ListState::default(),
+            history_view_height: 1,
             rename_group: None,
             store_path,
             pending_save: None,
             next_tab_id: 1,
+            next_history_id: 1,
             hit: HitAreas::default(),
         };
         app.select_first_sidebar_row();
@@ -615,8 +628,19 @@ impl App {
         groups: Vec<String>,
         warning: Option<String>,
         session: Option<Session>,
+        history: Vec<HistoryEntry>,
     ) -> Self {
         let mut app = Self::new(store_path, collections, groups, warning);
+        app.history = history;
+        if app.history.len() > HISTORY_LIMIT {
+            let excess = app.history.len() - HISTORY_LIMIT;
+            app.history.drain(..excess);
+        }
+        app.next_history_id = app.history.iter().map(|entry| entry.id).max().unwrap_or(0) + 1;
+        if !app.history.is_empty() {
+            app.history_state
+                .select(Some(app.history.len().saturating_sub(1)));
+        }
         let Some(session) = session else {
             return app;
         };
@@ -681,6 +705,150 @@ impl App {
         storage::save_session(&storage::session_path(&self.store_path), &self.to_session())
     }
 
+    fn persist_history(&mut self) {
+        if let Err(err) =
+            storage::save_history(&storage::history_path(&self.store_path), &self.history)
+        {
+            self.status = Some(StatusMessage::error(format!(
+                "Gagal menyimpan riwayat: {err}"
+            )));
+        }
+    }
+
+    fn record_history(&mut self, spec: &RequestSpec) -> u64 {
+        let id = self.next_history_id;
+        self.next_history_id += 1;
+        self.history.push(HistoryEntry {
+            id,
+            timestamp: now_ms(),
+            method: spec.method,
+            url: spec.url.clone(),
+            params: spec.params.clone(),
+            headers: spec.headers.clone(),
+            body: spec.body.clone(),
+            status: None,
+            duration_ms: None,
+            error: None,
+        });
+        if self.history.len() > HISTORY_LIMIT {
+            let excess = self.history.len() - HISTORY_LIMIT;
+            self.history.drain(..excess);
+        }
+        self.persist_history();
+        id
+    }
+
+    fn complete_history(
+        &mut self,
+        id: u64,
+        status: Option<u16>,
+        duration_ms: Option<u128>,
+        error: Option<String>,
+    ) {
+        if let Some(entry) = self.history.iter_mut().find(|entry| entry.id == id) {
+            entry.status = status;
+            entry.duration_ms = duration_ms;
+            entry.error = error;
+            self.persist_history();
+        }
+    }
+
+    fn open_history(&mut self) {
+        self.history_open = true;
+        if self.history.is_empty() {
+            self.history_state.select(None);
+        } else {
+            self.history_state
+                .select(Some(self.history.len().saturating_sub(1)));
+        }
+    }
+
+    fn handle_history(&mut self, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('H') => self.history_open = false,
+            KeyCode::Up | KeyCode::Char('k') => self.move_history(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_history(1),
+            KeyCode::PageUp => {
+                let page = self.history_view_height.max(1) as isize;
+                self.move_history(-page);
+            }
+            KeyCode::PageDown => {
+                let page = self.history_view_height.max(1) as isize;
+                self.move_history(page);
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                if !self.history.is_empty() {
+                    self.history_state.select(Some(0));
+                }
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if !self.history.is_empty() {
+                    self.history_state
+                        .select(Some(self.history.len().saturating_sub(1)));
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(index) = self.history_state.selected() {
+                    self.open_history_entry(index);
+                }
+            }
+            KeyCode::Char('d') => self.delete_history_entry(),
+            _ => {}
+        }
+    }
+
+    fn move_history(&mut self, delta: isize) {
+        if self.history.is_empty() {
+            return;
+        }
+        let current = self
+            .history_state
+            .selected()
+            .unwrap_or(self.history.len().saturating_sub(1));
+        let next = (current as isize + delta).clamp(0, self.history.len() as isize - 1);
+        self.history_state.select(Some(next as usize));
+    }
+
+    fn open_history_entry(&mut self, index: usize) {
+        let Some(entry) = self.history.get(index).cloned() else {
+            return;
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let mut pane = RequestPane::blank(id);
+        pane.method = entry.method;
+        pane.url = Input::new(entry.url);
+        pane.params = entry.params;
+        pane.headers = entry.headers;
+        pane.body = textarea_from_text(&entry.body);
+        pane.draft_title = Some("History".to_string());
+        pane.dirty = false;
+        *pane.param_state.selected_mut() = (!pane.params.is_empty()).then_some(0);
+        *pane.header_state.selected_mut() = (!pane.headers.is_empty()).then_some(0);
+        self.tabs.push(pane);
+        self.active_tab = self.tabs.len() - 1;
+        self.history_open = false;
+        self.focus = Focus::Url;
+        self.status = Some(StatusMessage::info("Riwayat dimuat ke tab baru"));
+    }
+
+    fn delete_history_entry(&mut self) {
+        let Some(index) = self.history_state.selected() else {
+            return;
+        };
+        if index >= self.history.len() {
+            return;
+        }
+        self.history.remove(index);
+        if self.history.is_empty() {
+            self.history_state.select(None);
+        } else {
+            self.history_state
+                .select(Some(index.min(self.history.len() - 1)));
+        }
+        self.persist_history();
+    }
+
     pub fn pane(&self) -> &RequestPane {
         &self.tabs[self.active_tab]
     }
@@ -743,6 +911,10 @@ impl App {
                     self.handle_help(key);
                     return;
                 }
+                if self.history_open {
+                    self.handle_history(key);
+                    return;
+                }
                 if self.rename_group.is_some() {
                     self.handle_rename_group(event, key);
                     return;
@@ -776,6 +948,10 @@ impl App {
         if !matches!(pane.mode, PaneMode::Loading) {
             return;
         }
+        let pending = pane.pending_history.take();
+        let status = data.status;
+        let duration_ms = Some(data.duration_ms);
+        let error = data.error.clone();
         pane.response = Some(data);
         pane.mode = PaneMode::Normal;
         pane.abort_handle = None;
@@ -783,6 +959,9 @@ impl App {
         pane.response_hscroll = 0;
         pane.search = None;
         pane.search_input = None;
+        if let Some(id) = pending {
+            self.complete_history(id, status, duration_ms, error);
+        }
     }
 
     pub fn tick(&mut self) {
@@ -793,10 +972,17 @@ impl App {
     }
 
     pub fn abort_all(&mut self) {
+        let mut pending = Vec::new();
         for pane in &mut self.tabs {
             if let Some(handle) = pane.abort_handle.take() {
                 handle.abort();
             }
+            if let Some(id) = pane.pending_history.take() {
+                pending.push(id);
+            }
+        }
+        for id in pending {
+            self.complete_history(id, None, None, Some("Dibatalkan".to_string()));
         }
     }
 
@@ -818,7 +1004,9 @@ impl App {
 
         let spec = self.request_spec();
         let tab_id = self.pane().id;
+        let history_id = self.record_history(&spec);
 
+        self.pane_mut().pending_history = Some(history_id);
         self.pane_mut().mode = PaneMode::Loading;
         self.pane_mut().abort_handle = None;
 
@@ -838,6 +1026,7 @@ impl App {
             || self.move_dialog.is_some()
             || self.export_dialog.is_some()
             || self.help_open
+            || self.history_open
             || self.rename_group.is_some()
             || self.sidebar_input.is_some()
             || self.pane().search_input.is_some()
@@ -1078,6 +1267,7 @@ impl App {
             KeyCode::Char('D') if !ctrl => self.duplicate_tab(),
             KeyCode::Char('I') if !ctrl => self.open_import(),
             KeyCode::Char('E') if !ctrl => self.open_export(),
+            KeyCode::Char('H') if !ctrl => self.open_history(),
             KeyCode::Char('y') if !ctrl => self.copy_current(),
             KeyCode::Char('?') if !ctrl => {
                 self.help_open = true;
@@ -2404,7 +2594,11 @@ impl App {
         if let Some(handle) = self.tabs[index].abort_handle.take() {
             handle.abort();
         }
+        let pending = self.tabs[index].pending_history.take();
         self.tabs.remove(index);
+        if let Some(id) = pending {
+            self.complete_history(id, None, None, Some("Dibatalkan".to_string()));
+        }
 
         if self.tabs.is_empty() {
             let id = self.next_tab_id;
@@ -2458,6 +2652,7 @@ impl App {
         if let Some(handle) = pane.abort_handle.take() {
             handle.abort();
         }
+        let pending = pane.pending_history.take();
         pane.mode = PaneMode::Normal;
         pane.response = Some(ResponseData {
             error: Some("Dibatalkan".to_string()),
@@ -2467,6 +2662,9 @@ impl App {
         pane.response_hscroll = 0;
         pane.search = None;
         pane.search_input = None;
+        if let Some(id) = pending {
+            self.complete_history(id, None, None, Some("Dibatalkan".to_string()));
+        }
     }
 }
 
@@ -2520,6 +2718,7 @@ GLOBAL
   Ctrl+Left/Right  Pindah tab request
   E                Preview export curl
   I                Import curl
+  H                Riwayat request
   y                Copy URL/body/response sesuai fokus
 
 SIDEBAR
@@ -3162,6 +3361,70 @@ mod tests {
     }
 
     #[test]
+    fn history_entry_loads_into_a_new_tab() {
+        let mut app = app();
+        app.history = vec![history_entry(7)];
+        app.open_history_entry(0);
+
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.pane().method, Method::Post);
+        assert_eq!(app.pane().url.value(), "https://history.example/items");
+        assert_eq!(app.pane().params.len(), 1);
+        assert_eq!(app.pane().headers.len(), 1);
+        assert_eq!(app.pane().body_text(), "{\"x\":1}");
+        assert_eq!(app.pane().title(), "History");
+        assert!(!app.pane().dirty);
+        assert_eq!(app.focus, Focus::Url);
+    }
+
+    #[test]
+    fn delete_history_entry_updates_file_and_selection() {
+        let path = temp_path("history-delete");
+        let mut app = App::restore(
+            path.clone(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            vec![history_entry(1), history_entry(2)],
+        );
+        app.history_state.select(Some(0));
+        app.delete_history_entry();
+
+        assert_eq!(app.history.len(), 1);
+        assert_eq!(app.history[0].id, 2);
+        assert_eq!(app.history_state.selected(), Some(0));
+        let loaded = storage::load_history(&storage::history_path(&path));
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].id, 2);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn complete_history_sets_status_and_duration() {
+        let path = temp_path("history-complete");
+        let mut app = App::restore(
+            path.clone(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            vec![history_entry(9)],
+        );
+        app.complete_history(9, Some(204), Some(31), None);
+
+        let entry = &app.history[0];
+        assert_eq!(entry.status, Some(204));
+        assert_eq!(entry.duration_ms, Some(31));
+        let loaded = storage::load_history(&storage::history_path(&path));
+        assert_eq!(loaded.entries[0].status, Some(204));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn restores_session_tabs_and_sidebar_state() {
         let path = temp_path("restore-session");
         let session = Session {
@@ -3203,6 +3466,7 @@ mod tests {
             vec!["Demo".to_string(), "Other".to_string(), "Empty".to_string()],
             None,
             Some(session),
+            Vec::new(),
         );
 
         assert_eq!(app.tabs.len(), 2);
@@ -3255,6 +3519,7 @@ mod tests {
             Vec::new(),
             None,
             Some(session),
+            Vec::new(),
         );
 
         assert!(app.pane().current_name.is_none());
@@ -3278,6 +3543,7 @@ mod tests {
             Vec::new(),
             None,
             Some(session),
+            Vec::new(),
         );
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.active_tab, 0);
@@ -3293,6 +3559,29 @@ mod tests {
         assert_eq!(app.pane().method, Method::Post);
         assert_eq!(app.pane().url.value(), "https://x.test");
         assert_eq!(app.pane().body_text(), "a=1");
+    }
+
+    fn history_entry(id: u64) -> HistoryEntry {
+        HistoryEntry {
+            id,
+            timestamp: 1,
+            method: Method::Post,
+            url: "https://history.example/items".to_string(),
+            params: vec![Row {
+                key: "page".to_string(),
+                value: "2".to_string(),
+                enabled: true,
+            }],
+            headers: vec![Row {
+                key: "Accept".to_string(),
+                value: "application/json".to_string(),
+                enabled: true,
+            }],
+            body: "{\"x\":1}".to_string(),
+            status: Some(200),
+            duration_ms: Some(15),
+            error: None,
+        }
     }
 
     fn temp_path(tag: &str) -> PathBuf {

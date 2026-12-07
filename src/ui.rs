@@ -82,6 +82,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.help_open {
         draw_help_popup(frame, app, area);
     }
+    if app.history_open {
+        draw_history_popup(frame, app, area);
+    }
 }
 
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -826,6 +829,56 @@ fn draw_rename_group_popup(frame: &mut Frame, app: &App, area: Rect) {
     draw_input_line(frame, inner, &dialog.input, "Nama: ", true);
 }
 
+fn draw_history_popup(frame: &mut Frame, app: &mut App, area: Rect) {
+    let width = (area.width * 9 / 10).clamp(50, 110).min(area.width);
+    let height = (area.height * 3 / 4).clamp(8, 28).min(area.height);
+    let rect = centered_rect(width, height, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("History · request terkirim");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let [list_area, hint_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    app.history_view_height = list_area.height;
+
+    let items: Vec<ListItem> = if app.history.is_empty() {
+        vec![ListItem::new("Belum ada riwayat request.")]
+    } else {
+        app.history
+            .iter()
+            .map(|entry| {
+                let status = match (entry.status, entry.error.is_some()) {
+                    (Some(status), _) => status.to_string(),
+                    (None, true) => "ERR".to_string(),
+                    (None, false) => "—".to_string(),
+                };
+                let duration = entry
+                    .duration_ms
+                    .map(|duration| format!("{duration}ms"))
+                    .unwrap_or_default();
+                ListItem::new(format!(
+                    "{:<6} {:>4} {:>7}  {}",
+                    entry.method.as_str(),
+                    status,
+                    duration,
+                    entry.url
+                ))
+            })
+            .collect()
+    };
+    let list = List::new(items)
+        .highlight_symbol("> ")
+        .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan));
+    frame.render_stateful_widget(list, list_area, &mut app.history_state);
+    frame.render_widget(
+        Paragraph::new("Enter buka · d hapus · j/k pilih · Esc/H tutup")
+            .style(Style::default().fg(Color::DarkGray)),
+        hint_area,
+    );
+}
+
 fn draw_export_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     let width = (area.width * 9 / 10).clamp(40, 110).min(area.width);
     let height = 18.min(area.height);
@@ -1059,6 +1112,9 @@ fn hints(app: &App) -> String {
     if app.help_open {
         return "j/k scroll · Esc/? tutup".to_string();
     }
+    if app.history_open {
+        return "Enter buka · d hapus · j/k pilih · Esc/H tutup".to_string();
+    }
     if app.save_dialog.is_some() {
         return "Tab ganti field · Enter simpan · Esc batal".to_string();
     }
@@ -1145,7 +1201,9 @@ fn format_size(bytes: usize) -> String {
 mod tests {
     use super::*;
     use crate::app::{App, ExportDialog, MoveDialog, RenameGroupDialog};
-    use crate::model::{Collection, EditTarget, Focus, Method, PaneMode, ResponseData, Row};
+    use crate::model::{
+        Collection, EditTarget, Focus, HistoryEntry, Method, PaneMode, ResponseData, Row,
+    };
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1486,6 +1544,37 @@ mod tests {
         assert!(text.contains("Help · Keybindings"));
         assert!(text.contains("GLOBAL"));
         assert!(text.contains("Ctrl+S"));
+    }
+
+    #[test]
+    fn renders_history_popup() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.history = vec![HistoryEntry {
+            id: 1,
+            timestamp: 1,
+            method: Method::Post,
+            url: "https://history.example/items".to_string(),
+            params: Vec::new(),
+            headers: Vec::new(),
+            body: String::new(),
+            status: Some(200),
+            duration_ms: Some(17),
+            error: None,
+        }];
+        app.history_open = true;
+        app.history_state.select(Some(0));
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("History · request terkirim"));
+        assert!(text.contains("POST"));
+        assert!(text.contains("200"));
+        assert!(text.contains("https://history.example/items"));
+        assert!(text.contains("Enter buka"));
     }
 
     #[test]

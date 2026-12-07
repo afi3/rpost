@@ -26,17 +26,23 @@ async fn main() -> anyhow::Result<()> {
     let store_path = storage::default_path();
     let loaded = storage::load(&store_path);
     let loaded_session = storage::load_session(&storage::session_path(&store_path));
-    let warning = match (loaded.warning, loaded_session.warning) {
-        (Some(store), Some(session)) => Some(format!("{store}; {session}")),
-        (Some(message), None) | (None, Some(message)) => Some(message),
-        (None, None) => None,
-    };
+    let loaded_history = storage::load_history(&storage::history_path(&store_path));
+    let warnings: Vec<String> = [
+        loaded.warning,
+        loaded_session.warning,
+        loaded_history.warning,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
     let mut app = App::restore(
         store_path,
         loaded.collections,
         loaded.groups,
         warning,
         loaded_session.session,
+        loaded_history.entries,
     );
 
     let mut terminal = match ratatui::try_init() {
