@@ -1426,6 +1426,12 @@ impl App {
     fn handle_focus_key(&mut self, key: &KeyEvent) {
         match self.focus {
             Focus::Sidebar => match key.code {
+                KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    self.move_sidebar_collection(-1)
+                }
+                KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    self.move_sidebar_collection(1)
+                }
                 KeyCode::Up | KeyCode::Char('k') => self.move_sidebar(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.move_sidebar(1),
                 KeyCode::Enter | KeyCode::Char(' ') => self.open_selected(),
@@ -2746,6 +2752,43 @@ impl App {
         }
     }
 
+    fn move_sidebar_collection(&mut self, delta: isize) {
+        if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
+            self.status = Some(StatusMessage::info(
+                "Hapus filter pencarian untuk menggeser collection",
+            ));
+            return;
+        }
+        let Some(SidebarRow::Collection(index)) = self.selected_sidebar_row() else {
+            return;
+        };
+        let Some(collection) = self.collections.get(index) else {
+            return;
+        };
+        let group = collection.group.clone();
+        let indices: Vec<usize> = self
+            .collections
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.group == group)
+            .map(|(index, _)| index)
+            .collect();
+        let Some(position) = indices.iter().position(|&item| item == index) else {
+            return;
+        };
+        let target_position =
+            (position as isize + delta).clamp(0, indices.len() as isize - 1) as usize;
+        if target_position == position {
+            return;
+        }
+        let other = indices[target_position];
+        self.collections.swap(index, other);
+        let name = self.collections[other].name.clone();
+        self.collections[other].updated_at = now_ms();
+        self.persist(Some(format!("Collection digeser: {name}")));
+        self.select_collection_visible(other);
+    }
+
     fn move_sidebar(&mut self, delta: isize) {
         let len = self.sidebar_rows().len();
         if len == 0 {
@@ -3058,6 +3101,7 @@ GLOBAL
 
 SIDEBAR
   Up/Down, j/k     Pindah baris pohon
+  Shift+Up/Down    Geser urutan collection
   Enter / Space    Buka/lipat group; buka collection
   Left/Right, h/l  Lipat/buka group
   /                Cari collection (nama/URL/method/group)
@@ -3614,6 +3658,66 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn move_sidebar_collection_swaps_within_group_and_persists() {
+        let path = temp_path("move-sidebar-collection");
+        let mut app = App::new(
+            path.clone(),
+            vec![
+                collection("Alpha", "Demo"),
+                collection("Beta", "Demo"),
+                collection("Gamma", "Demo"),
+                collection("Delta", "Other"),
+            ],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        select_collection_row(&mut app, 1);
+        app.move_sidebar_collection(-1);
+
+        assert_eq!(
+            app.collections
+                .iter()
+                .map(|collection| collection.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Beta", "Alpha", "Gamma", "Delta"]
+        );
+        assert_eq!(app.selected_sidebar_row(), Some(SidebarRow::Collection(0)));
+        assert!(app.collections[0].updated_at > 0);
+
+        let loaded = storage::load(&path);
+        assert_eq!(
+            loaded
+                .collections
+                .iter()
+                .map(|collection| collection.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Beta", "Alpha", "Gamma", "Delta"]
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn move_sidebar_collection_rejects_active_search() {
+        let path = temp_path("move-sidebar-collection-search");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Demo")],
+            vec!["Demo".to_string()],
+            None,
+        );
+        select_collection_row(&mut app, 1);
+        app.sidebar_query = "b".to_string();
+        app.move_sidebar_collection(-1);
+
+        assert_eq!(app.collections[0].name, "Alpha");
+        assert_eq!(app.collections[1].name, "Beta");
+        assert!(app.status.as_ref().unwrap().text.contains("Hapus filter"));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

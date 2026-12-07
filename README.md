@@ -124,6 +124,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `Esc` | Hapus filter pencarian |
 | `r` | Rename collection/group |
 | `c` | Duplikasi collection |
+| `Shift+Up/Down` | Geser urutan collection dalam group |
 | `g` | Pindah collection ke group |
 | `d` | Hapus collection/group kosong |
 | `[` / `]` | Filter group |
