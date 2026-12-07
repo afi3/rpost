@@ -203,6 +203,7 @@ pub enum ConfirmKind {
     DeleteGroup(String),
     ClearHistory,
     ClosePane(u64),
+    CloseOtherTabs,
     Quit,
 }
 

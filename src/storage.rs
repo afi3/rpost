@@ -338,9 +338,13 @@ fn normalize_groups(mut groups: Vec<String>, collections: &[Collection]) -> Vec<
     for group in &mut groups {
         *group = group.trim().to_string();
     }
-    groups.sort();
-    groups.dedup();
-    groups
+    let mut unique = Vec::new();
+    for group in groups {
+        if !unique.contains(&group) {
+            unique.push(group);
+        }
+    }
+    unique
 }
 
 fn decode(values: Vec<serde_json::Value>) -> (Vec<Collection>, usize) {

@@ -1085,6 +1085,10 @@ fn draw_confirm_popup(frame: &mut Frame, app: &App, area: Rect, kind: &ConfirmKi
             )
         }
         ConfirmKind::ClearHistory => ("Hapus riwayat", "Hapus semua riwayat request?".to_string()),
+        ConfirmKind::CloseOtherTabs => (
+            "Tutup tab lain",
+            "Tutup semua tab lain? Perubahan akan hilang.".to_string(),
+        ),
         ConfirmKind::Quit => (
             "Keluar",
             "Ada perubahan belum disimpan. Keluar?".to_string(),
@@ -1643,6 +1647,21 @@ mod tests {
         assert!(text.contains("Filter: post"));
         assert!(text.contains("https://beta.example"));
         assert!(!text.contains("https://alpha.example"));
+    }
+
+    #[test]
+    fn renders_close_other_tabs_confirmation() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.confirm = Some(crate::model::ConfirmKind::CloseOtherTabs);
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Tutup tab lain"));
+        assert!(text.contains("Tutup semua tab lain?"));
     }
 
     #[test]

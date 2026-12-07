@@ -1398,6 +1398,7 @@ impl App {
             }
             KeyCode::Char('n') if !ctrl => self.new_tab(),
             KeyCode::Char('x') if !ctrl => self.request_close_tab(),
+            KeyCode::Char('X') if !ctrl => self.request_close_other_tabs(),
             KeyCode::Char('w') if ctrl => self.request_close_tab(),
             KeyCode::Char('D') if !ctrl => self.duplicate_tab(),
             KeyCode::Char('I') if !ctrl => self.open_import(),
@@ -1427,10 +1428,10 @@ impl App {
         match self.focus {
             Focus::Sidebar => match key.code {
                 KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    self.move_sidebar_collection(-1)
+                    self.move_sidebar_row(-1)
                 }
                 KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    self.move_sidebar_collection(1)
+                    self.move_sidebar_row(1)
                 }
                 KeyCode::Up | KeyCode::Char('k') => self.move_sidebar(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.move_sidebar(1),
@@ -1929,10 +1930,11 @@ impl App {
             }
         }
 
-        self.groups.retain(|group| group != &old);
-        self.groups.push(new.clone());
-        self.groups.sort();
-        self.groups.dedup();
+        if let Some(position) = self.groups.iter().position(|group| group == &old) {
+            self.groups[position] = new.clone();
+        } else {
+            self.groups.push(new.clone());
+        }
         self.expanded_groups.remove(&old);
         self.expanded_groups.insert(new.clone());
         if self.group_filter.as_deref() == Some(old.as_str()) {
@@ -2129,8 +2131,6 @@ impl App {
         }
         if !self.groups.iter().any(|existing| existing == group) {
             self.groups.push(group.to_string());
-            self.groups.sort();
-            self.groups.dedup();
         }
         self.expanded_groups.insert(group.to_string());
     }
@@ -2706,6 +2706,10 @@ impl App {
                 self.confirm = None;
                 self.clear_history();
             }
+            ConfirmKind::CloseOtherTabs => {
+                self.confirm = None;
+                self.close_other_tabs();
+            }
             ConfirmKind::ClosePane(id) => {
                 self.confirm = None;
                 self.close_pane(id);
@@ -2750,6 +2754,34 @@ impl App {
                 self.status = Some(StatusMessage::error(format!("Gagal menyimpan: {err:#}")));
             }
         }
+    }
+
+    fn move_sidebar_row(&mut self, delta: isize) {
+        match self.selected_sidebar_row() {
+            Some(SidebarRow::Group(group)) => self.move_group(&group, delta),
+            Some(SidebarRow::Collection(_)) => self.move_sidebar_collection(delta),
+            None => {}
+        }
+    }
+
+    fn move_group(&mut self, group: &str, delta: isize) {
+        if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
+            self.status = Some(StatusMessage::info(
+                "Hapus filter pencarian untuk menggeser group",
+            ));
+            return;
+        }
+        self.groups = self.all_groups();
+        let Some(position) = self.groups.iter().position(|item| item == group) else {
+            return;
+        };
+        let target = (position as isize + delta).clamp(0, self.groups.len() as isize - 1) as usize;
+        if target == position {
+            return;
+        }
+        self.groups.swap(position, target);
+        self.persist(Some(format!("Group digeser: {group}")));
+        self.select_group_row(group);
     }
 
     fn move_sidebar_collection(&mut self, delta: isize) {
@@ -2950,6 +2982,42 @@ impl App {
         }
     }
 
+    fn request_close_other_tabs(&mut self) {
+        if self.tabs.len() <= 1 {
+            self.status = Some(StatusMessage::info("Tidak ada tab lain"));
+            return;
+        }
+        let active = self.pane().id;
+        let dirty = self.tabs.iter().any(|pane| pane.id != active && pane.dirty);
+        if dirty {
+            self.confirm = Some(ConfirmKind::CloseOtherTabs);
+        } else {
+            self.close_other_tabs();
+        }
+    }
+
+    fn close_other_tabs(&mut self) {
+        let keep_id = self.pane().id;
+        let mut pending = Vec::new();
+        for pane in &mut self.tabs {
+            if pane.id == keep_id {
+                continue;
+            }
+            if let Some(handle) = pane.abort_handle.take() {
+                handle.abort();
+            }
+            if let Some(id) = pane.pending_history.take() {
+                pending.push(id);
+            }
+        }
+        self.tabs.retain(|pane| pane.id == keep_id);
+        self.active_tab = 0;
+        for id in pending {
+            self.complete_history(id, None, None, Some("Dibatalkan".to_string()));
+        }
+        self.status = Some(StatusMessage::info("Tab lain ditutup"));
+    }
+
     fn close_pane(&mut self, id: u64) {
         let Some(index) = self.tabs.iter().position(|pane| pane.id == id) else {
             return;
@@ -3055,9 +3123,13 @@ fn normalize_groups(mut groups: Vec<String>, collections: &[Collection]) -> Vec<
     for group in &mut groups {
         *group = group.trim().to_string();
     }
-    groups.sort();
-    groups.dedup();
-    groups
+    let mut unique = Vec::new();
+    for group in groups {
+        if !unique.contains(&group) {
+            unique.push(group);
+        }
+    }
+    unique
 }
 
 fn textarea_from_text(text: &str) -> TextArea<'static> {
@@ -3091,6 +3163,7 @@ GLOBAL
   n                Tab request baru
   D                Duplikasi tab aktif
   x / Ctrl+W       Tutup tab aktif (konfirmasi jika dirty)
+  X                Tutup semua tab lain
   q                Keluar (konfirmasi jika ada tab dirty)
   Ctrl+Left/Right  Pindah tab request
   Ctrl+Shift+Left/Right  Geser tab aktif
@@ -3101,7 +3174,7 @@ GLOBAL
 
 SIDEBAR
   Up/Down, j/k     Pindah baris pohon
-  Shift+Up/Down    Geser urutan collection
+  Shift+Up/Down    Geser urutan collection/group
   Enter / Space    Buka/lipat group; buka collection
   Left/Right, h/l  Lipat/buka group
   /                Cari collection (nama/URL/method/group)
@@ -3661,6 +3734,97 @@ mod tests {
     }
 
     #[test]
+    fn close_other_tabs_keeps_only_active_tab() {
+        let mut app = app();
+        app.new_tab();
+        app.new_tab();
+        let keep = app.pane().id;
+        app.close_other_tabs();
+
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].id, keep);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.status.as_ref().unwrap().text, "Tab lain ditutup");
+    }
+
+    #[test]
+    fn close_other_tabs_requires_confirmation_for_dirty_tabs() {
+        let mut app = app();
+        app.new_tab();
+        app.tabs[0].dirty = true;
+        let keep = app.pane().id;
+
+        app.request_close_other_tabs();
+        assert!(matches!(app.confirm, Some(ConfirmKind::CloseOtherTabs)));
+        assert_eq!(app.tabs.len(), 2);
+
+        app.apply_confirm(ConfirmKind::CloseOtherTabs);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].id, keep);
+        assert!(app.confirm.is_none());
+    }
+
+    #[test]
+    fn close_other_tabs_with_single_tab_is_noop() {
+        let mut app = app();
+        app.request_close_other_tabs();
+        assert!(app.confirm.is_none());
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.status.as_ref().unwrap().text, "Tidak ada tab lain");
+    }
+
+    #[test]
+    fn move_group_reorders_and_persists_order() {
+        let path = temp_path("move-group");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string(), "Empty".to_string()],
+            None,
+        );
+        app.select_group_row("Demo");
+        app.move_group("Demo", 1);
+
+        assert_eq!(
+            app.all_groups(),
+            vec!["Other".to_string(), "Demo".to_string(), "Empty".to_string()]
+        );
+        assert_eq!(
+            app.selected_sidebar_row(),
+            Some(SidebarRow::Group("Demo".to_string()))
+        );
+
+        let loaded = storage::load(&path);
+        assert_eq!(
+            loaded.groups,
+            vec!["Other".to_string(), "Demo".to_string(), "Empty".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn move_group_rejects_active_search() {
+        let path = temp_path("move-group-search");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        app.sidebar_query = "a".to_string();
+        app.move_group("Demo", 1);
+
+        assert_eq!(
+            app.all_groups(),
+            vec!["Demo".to_string(), "Other".to_string()]
+        );
+        assert!(app.status.as_ref().unwrap().text.contains("Hapus filter"));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn move_sidebar_collection_swaps_within_group_and_persists() {
         let path = temp_path("move-sidebar-collection");
         let mut app = App::new(
@@ -4067,9 +4231,14 @@ mod tests {
 
         assert_eq!(app.collections[0].group, "Staging");
         assert_eq!(app.pane().group, "Staging");
-        assert!(app.all_groups().contains(&"Staging".to_string()));
-        assert!(!app.all_groups().contains(&"Demo".to_string()));
-        assert!(app.all_groups().contains(&"Empty".to_string()));
+        assert_eq!(
+            app.all_groups(),
+            vec![
+                "Empty".to_string(),
+                "Staging".to_string(),
+                "Other".to_string()
+            ]
+        );
 
         let loaded = crate::storage::load(&path);
         assert_eq!(loaded.collections[0].group, "Staging");

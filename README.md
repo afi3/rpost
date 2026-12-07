@@ -16,7 +16,7 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 
 ## Fitur
 
-- Request tab ganda; pindah dan geser urutan tab.
+- Request tab ganda; pindah, geser urutan, dan tutup semua tab lain.
 - Method `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
 - URL, query params, headers, dan raw body.
 - Format JSON body dengan `Ctrl+F`.
@@ -103,6 +103,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `n` | Tab baru |
 | `D` | Duplikasi tab |
 | `x` / `Ctrl+W` | Tutup tab (konfirmasi jika dirty) |
+| `X` | Tutup semua tab lain |
 | `Ctrl+Left/Right` | Tab sebelumnya/berikutnya |
 | `Ctrl+Shift+Left/Right` | Geser tab aktif |
 | `I` | Import curl |
@@ -124,7 +125,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `Esc` | Hapus filter pencarian |
 | `r` | Rename collection/group |
 | `c` | Duplikasi collection |
-| `Shift+Up/Down` | Geser urutan collection dalam group |
+| `Shift+Up/Down` | Geser urutan collection atau group |
 | `g` | Pindah collection ke group |
 | `d` | Hapus collection/group kosong |
 | `[` / `]` | Filter group |
