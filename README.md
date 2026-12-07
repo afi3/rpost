@@ -1,0 +1,246 @@
+# rpost
+
+API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + ratatui.
+
+`rpost` menyediakan request builder, response viewer, collection bergroup, riwayat request, dan session restore — tanpa meninggalkan terminal.
+
+```text
+┌Collections──────────┐ Request
+│ ▾ Demo (2)          │ ┌Method──┐┌URL──────────────────────────┐
+│   GET   Get users   │ │GET     ││https://api.example.com/users│
+│   POST  Create user │ └────────┘└─────────────────────────────┘
+│ ▾ Other (1)         │ Params | Headers | Body
+│   GET   Health      │ ...
+└─────────────────────┘ Response 200 · 42 ms · 128 B · JSON
+```
+
+## Fitur
+
+- Request tab ganda; pindah dan geser urutan tab.
+- Method `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
+- URL, query params, headers, dan raw body.
+- Format JSON body dengan `Ctrl+F`.
+- Respons: status, waktu, ukuran, body JSON/teks/binary, response headers, pencarian body, wrap, dan scroll.
+- Collection bergroup: simpan, muat, rename, duplikasi, hapus, pindah group, rename/hapus group.
+- Group kosong tetap tampil dan tersimpan.
+- Pencarian collection di sidebar.
+- Import dan export perintah `curl`.
+- Riwayat 100 request terakhir.
+- Session restore: tab, builder dirty, tab aktif, expanded group, filter, dan query sidebar.
+- Copy URL/body/response via OSC52.
+- Navigasi keyboard penuh + mouse.
+- Penanda tab dirty dan konfirmasi tutup/keluar.
+
+## Kebutuhan
+
+- Rust 1.88+ (edition 2024)
+- macOS atau Linux
+- Terminal dengan dukungan warna 256 dan alternate screen
+- OSC52 untuk fitur copy (beberapa terminal/tmux memerlukan konfigurasi)
+
+## Build dan jalankan
+
+```sh
+git clone https://github.com/afi3/rpost.git
+cd rpost
+
+cargo build --release
+./target/release/rp
+```
+
+Untuk pengembangan:
+
+```sh
+cargo run
+```
+
+Hanya ada satu binary: `rp`.
+
+## Konfigurasi dan file data
+
+Default (macOS/Linux):
+
+```text
+~/.config/rpost/collections.json
+~/.config/rpost/session.json
+~/.config/rpost/history.json
+```
+
+Urutan resolusi:
+
+1. `RP_CONFIG` — path file collections.
+2. `XDG_CONFIG_HOME` → `<XDG_CONFIG_HOME>/rpost/collections.json`.
+3. `HOME` → `<HOME>/.config/rpost/collections.json`.
+4. Fallback → `./collections.json`.
+
+`session.json` dan `history.json` selalu berada di direktori yang sama dengan file collections.
+
+Contoh:
+
+```sh
+RP_CONFIG=/tmp/rpost/collections.json rp
+```
+
+Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backup menjadi `*.corrupt-<epoch_ms>` dan aplikasi mulai dengan state kosong + banner error.
+
+## Mulai cepat
+
+1. Jalankan `rp`.
+2. Tekan `Tab` sampai fokus URL, lalu `i` dan ketik URL.
+3. `Ctrl+S` untuk mengirim.
+4. `s` untuk menyimpan request ke collection.
+5. `n` untuk tab baru, `Ctrl+Left/Right` untuk pindah tab.
+
+## Keybindings
+
+### Global
+
+| Kunci | Aksi |
+|---|---|
+| `Tab` / `Shift+Tab` | Pindah fokus |
+| `Ctrl+S` / `F5` | Kirim request |
+| `s` | Simpan collection |
+| `n` | Tab baru |
+| `D` | Duplikasi tab |
+| `x` / `Ctrl+W` | Tutup tab (konfirmasi jika dirty) |
+| `Ctrl+Left/Right` | Tab sebelumnya/berikutnya |
+| `Ctrl+Shift+Left/Right` | Geser tab aktif |
+| `I` | Import curl |
+| `E` | Export curl |
+| `H` | Riwayat request |
+| `y` | Copy sesuai fokus |
+| `?` | Bantuan |
+| `q` | Keluar |
+| `Ctrl+C` | Keluar paksa |
+
+### Sidebar
+
+| Kunci | Aksi |
+|---|---|
+| `Up/Down`, `j/k` | Pindah baris |
+| `Enter` / `Space` | Buka/lipat group; buka collection |
+| `Left/Right`, `h/l` | Lipat/buka group |
+| `/` | Cari collection |
+| `Esc` | Hapus filter pencarian |
+| `r` | Rename collection/group |
+| `c` | Duplikasi collection |
+| `g` | Pindah collection ke group |
+| `d` | Hapus collection/group kosong |
+| `[` / `]` | Filter group |
+
+### Request
+
+| Kunci | Aksi |
+|---|---|
+| `m` | Ganti method |
+| `i` / `Enter` | Edit URL, sel tabel, atau body |
+| `Left/Right` | Pilih Params/Headers/Body |
+| `a` / `d` / `Space` | Tambah/hapus/toggle baris |
+| `Ctrl+F` | Format JSON body (fokus/edit Body) |
+| `Esc` | Simpan buffer dan kembali |
+
+### Response
+
+| Kunci | Aksi |
+|---|---|
+| `j/k`, `PgUp/PgDn`, `g/G` | Scroll |
+| `h/l` | Scroll horizontal |
+| `w` | Toggle wrap |
+| `v` | Body/Headers |
+| `/` | Cari body |
+| `n` / `N` | Hasil berikutnya/sebelumnya |
+| `y` | Copy response/headers |
+| `Esc` | Hapus pencarian |
+
+### Riwayat (`H`)
+
+| Kunci | Aksi |
+|---|---|
+| `j/k`, `PgUp/PgDn`, `g/G` | Pilih entri |
+| `Enter` | Buka entri ke tab baru |
+| `d` | Hapus entri |
+| `Esc` / `H` | Tutup |
+
+## Import dan export curl
+
+### Import
+
+1. Tekan `I`.
+2. Paste perintah curl.
+3. `Ctrl+S`, `F5`, atau `Ctrl+Enter`.
+
+Contoh:
+
+```sh
+curl -X POST "https://httpbin.org/post" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json" \
+  -H "Authorization: Bearer my-token" \
+  -d '{"userId":42,"active":true}'
+```
+
+Yang didukung antara lain:
+
+- `-X/--request`, `-H/--header`
+- `-d/--data`, `--data-raw`, `--data-binary`, `--data-urlencode`, `--json`
+- `-G/--get`
+- `-u/--user` (Basic auth)
+- `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (`name=value`)
+- `-I/--head`
+- Kutip, escape, dan line continuation
+
+Multipart (`-F`), upload file (`-T`), config file (`-K`), dan referensi `@file` ditolak.
+
+### Export
+
+Tekan `E` untuk preview `curl` dari request aktif. `Enter`, `c`, atau `y` menyalin command via OSC52. Tidak ada file yang ditulis.
+
+Body hanya diekspor untuk `POST`/`PUT`/`PATCH`; header `Content-Type: application/json` ditambahkan bila belum ada.
+
+## Session dan riwayat
+
+- Session disimpan saat keluar normal atau `Ctrl+C`.
+- Yang dipulihkan: tab, method, URL, params, headers, body, group, nama collection, draft title, section, dirty flag, tab aktif, expanded group, filter group, dan query sidebar.
+- Response/loading tidak dipulihkan.
+- Riwayat mencatat request saat dikirim, lalu mengisi status/durasi/error saat response/abort.
+- Riwayat dibatasi 100 entri terbaru.
+
+## Copy dan clipboard
+
+`y` pada URL/body/response/headers menyalin via OSC52. Beberapa terminal membutuhkan izin clipboard. Di tmux, pastikan `set-clipboard` sesuai dengan terminal.
+
+## Pengembangan
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build
+```
+
+CI menjalankan perintah yang sama.
+
+Struktur utama:
+
+```text
+src/main.rs      entry point, event loop, terminal lifecycle
+src/app.rs       state, keybindings, overlays, persistence orchestration
+src/ui.rs        rendering ratatui
+src/http.rs      eksekusi request dan pemrosesan response
+src/model.rs     tipe bersama
+src/storage.rs   collections, session, history
+src/curl.rs      import/export curl
+```
+
+Spesifikasi lengkap ada di [`MASTER.md`](MASTER.md).
+
+## Batasan
+
+Bukan tujuan proyek ini:
+
+- Auth UI (Bearer/Basic/API key), OAuth, cookie jar — gunakan headers/import curl.
+- Multipart/form-data, upload/download file.
+- Proxy, environment variables, interpolasi variabel.
+- Import/export Postman/OpenAPI, folder bertingkat.
+- GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
+- Syntax highlighting, plugin, dan halaman pengaturan UI.

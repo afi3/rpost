@@ -1287,6 +1287,12 @@ impl App {
                 self.help_open = true;
                 self.help_scroll = 0;
             }
+            KeyCode::Left if ctrl && key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.move_tab(-1)
+            }
+            KeyCode::Right if ctrl && key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.move_tab(1)
+            }
             KeyCode::Left if ctrl => self.switch_tab(-1),
             KeyCode::Right if ctrl => self.switch_tab(1),
             KeyCode::PageUp if ctrl => self.switch_tab(-1),
@@ -2791,6 +2797,20 @@ impl App {
         self.active_tab = index.min(self.tabs.len() - 1);
     }
 
+    fn move_tab(&mut self, delta: isize) {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return;
+        }
+        let target = (self.active_tab as isize + delta).clamp(0, len as isize - 1) as usize;
+        if target == self.active_tab {
+            return;
+        }
+        self.tabs.swap(self.active_tab, target);
+        self.active_tab = target;
+        self.status = Some(StatusMessage::info("Tab dipindah"));
+    }
+
     fn switch_tab(&mut self, delta: isize) {
         let len = self.tabs.len();
         if len <= 1 {
@@ -2899,6 +2919,7 @@ GLOBAL
   x / Ctrl+W       Tutup tab aktif (konfirmasi jika dirty)
   q                Keluar (konfirmasi jika ada tab dirty)
   Ctrl+Left/Right  Pindah tab request
+  Ctrl+Shift+Left/Right  Geser tab aktif
   E                Preview export curl
   I                Import curl
   H                Riwayat request
@@ -3461,6 +3482,39 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn move_tab_reorders_tabs_and_tracks_active() {
+        let mut app = app();
+        app.new_tab();
+        app.new_tab();
+        assert_eq!(
+            app.tabs.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(app.active_tab, 2);
+
+        app.move_tab(-1);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(
+            app.tabs.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![0, 2, 1]
+        );
+
+        app.move_tab(-1);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(
+            app.tabs.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![2, 0, 1]
+        );
+
+        app.move_tab(-1);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(
+            app.tabs.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![2, 0, 1]
+        );
     }
 
     #[test]
