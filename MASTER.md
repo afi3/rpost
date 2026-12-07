@@ -598,6 +598,7 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Saat response/abort datang, entry yang sama di-update dengan status, durasi, dan error.
 - Maksimal 100 entri; entri tertua dibuang.
 - `H` membuka overlay; entri terbaru terpilih. `j/k`, `PgUp`/`PgDn`, `g`/`G` memilih.
+- Tiap baris menampilkan method, status, durasi, usia relatif (`12s`, `3m`, `2h`, `4d`), dan URL.
 - `/` membuka input `Cari:`; filter live case-insensitive pada URL, method, status, dan error. `Enter` menyimpan filter, `Esc` menghapus filter; selection pindah ke hasil pertama.
 - `Enter` membuka entry terpilih sebagai tab baru bertitel `History`, bertanda tidak dirty, fokus URL; response tidak ikut dipulihkan. Index yang dipakai adalah index pada daftar hasil filter.
 - `d` menghapus entry asli yang sedang terpilih di daftar hasil filter.
@@ -821,7 +822,7 @@ cargo test
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing `RP_TIMEOUT_SECS` |
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
-| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab; wheel response; help overlay; history overlay; clear-history confirm; rename collection |
+| `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab; wheel response; help overlay; history overlay; clear-history confirm; rename collection |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
 ### 10.3 Instalasi
@@ -870,7 +871,7 @@ checksums.txt
 | Drag tab | Drag tab ketiga ke posisi pertama → urutan berubah |
 | Format body | Body minified → `Ctrl+F` → pretty JSON dan status `Body JSON diformat`; JSON invalid tidak berubah |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
-| History | Kirim request → `H` → status/URL tampil → `/` filter → Enter → tab `History`; restart → entry tetap; `d` menghapus; `D` + `y` menghapus semua |
+| History | Kirim request → `H` → status/durasi/usia/URL tampil → `/` filter → Enter → tab `History`; restart → entry tetap; `d` menghapus; `D` + `y` menghapus semua |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |

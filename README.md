@@ -25,7 +25,7 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 - Group kosong tetap tampil dan tersimpan.
 - Pencarian collection di sidebar.
 - Import dan export perintah `curl`.
-- Riwayat 100 request terakhir, pencarian/filter, dengan hapus satu atau semua entri.
+- Riwayat 100 request terakhir dengan status, durasi, usia relatif, pencarian/filter, dan hapus entri.
 - Session restore: tab, builder dirty, tab aktif, expanded group, filter, dan query sidebar.
 - Copy URL/body/response via OSC52.
 - Navigasi keyboard penuh + mouse, termasuk drag tab untuk mengubah urutan.

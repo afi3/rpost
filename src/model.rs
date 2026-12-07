@@ -318,6 +318,19 @@ pub struct HistoryEntry {
     pub error: Option<String>,
 }
 
+pub fn format_age(timestamp: u64, now: u64) -> String {
+    let seconds = now.saturating_sub(timestamp) / 1000;
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{}h", seconds / 3600)
+    } else {
+        format!("{}d", seconds / 86_400)
+    }
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -348,6 +361,17 @@ mod tests {
         }
         assert_eq!(seen, expected);
         assert_eq!(method, Method::Get);
+    }
+
+    #[test]
+    fn format_age_uses_compact_units() {
+        let now = 1_000_000_000;
+        assert_eq!(format_age(now, now), "0s");
+        assert_eq!(format_age(now - 12_000, now), "12s");
+        assert_eq!(format_age(now - 180_000, now), "3m");
+        assert_eq!(format_age(now - 7_200_000, now), "2h");
+        assert_eq!(format_age(now - 172_800_000, now), "2d");
+        assert_eq!(format_age(now + 1_000, now), "0s");
     }
 
     #[test]

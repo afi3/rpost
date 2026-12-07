@@ -12,7 +12,7 @@ use tui_input::Input;
 use crate::app::{App, HELP_TEXT, HitAreas, RequestPane, SidebarRow, TableHit};
 use crate::model::{
     Col, ConfirmKind, EditTarget, Focus, PaneMode, RequestSection, ResponseView, SaveField,
-    StatusLevel,
+    StatusLevel, format_age, now_ms,
 };
 
 const MIN_TERMINAL_WIDTH: u16 = 60;
@@ -891,11 +891,13 @@ fn draw_history_popup(frame: &mut Frame, app: &mut App, area: Rect) {
                     .duration_ms
                     .map(|duration| format!("{duration}ms"))
                     .unwrap_or_default();
+                let age = format_age(entry.timestamp, now_ms());
                 ListItem::new(format!(
-                    "{:<6} {:>4} {:>7}  {}",
+                    "{:<6} {:>4} {:>7} {:>5}  {}",
                     entry.method.as_str(),
                     status,
                     duration,
+                    age,
                     entry.url
                 ))
             })
@@ -1611,6 +1613,33 @@ mod tests {
         assert!(text.contains("Help · Keybindings"));
         assert!(text.contains("GLOBAL"));
         assert!(text.contains("Ctrl+S"));
+    }
+
+    #[test]
+    fn renders_history_relative_age() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.history = vec![HistoryEntry {
+            id: 1,
+            timestamp: now_ms().saturating_sub(12_000),
+            method: Method::Get,
+            url: "https://age.example".to_string(),
+            params: Vec::new(),
+            headers: Vec::new(),
+            body: String::new(),
+            status: Some(200),
+            duration_ms: Some(5),
+            error: None,
+        }];
+        app.history_open = true;
+        app.history_state.select(Some(0));
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("12s"));
     }
 
     #[test]
