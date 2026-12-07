@@ -73,6 +73,11 @@ pub struct ResponseSearch {
     pub current: usize,
 }
 
+pub struct RenameGroupDialog {
+    pub old: String,
+    pub input: Input,
+}
+
 pub struct ExportDialog {
     pub command: String,
     pub scroll: u16,
@@ -519,6 +524,7 @@ pub struct App {
     pub help_open: bool,
     pub help_scroll: u16,
     pub help_view_height: u16,
+    pub rename_group: Option<RenameGroupDialog>,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
@@ -557,6 +563,7 @@ impl App {
             help_open: false,
             help_scroll: 0,
             help_view_height: 1,
+            rename_group: None,
             store_path,
             pending_save: None,
             next_tab_id: 1,
@@ -580,6 +587,7 @@ impl App {
         }
         self.save_dialog.is_some()
             || self.import_dialog.is_some()
+            || self.rename_group.is_some()
             || self
                 .move_dialog
                 .as_ref()
@@ -625,6 +633,10 @@ impl App {
                 }
                 if self.help_open {
                     self.handle_help(key);
+                    return;
+                }
+                if self.rename_group.is_some() {
+                    self.handle_rename_group(event, key);
                     return;
                 }
                 if self.sidebar_input.is_some() {
@@ -718,6 +730,7 @@ impl App {
             || self.move_dialog.is_some()
             || self.export_dialog.is_some()
             || self.help_open
+            || self.rename_group.is_some()
             || self.sidebar_input.is_some()
             || self.pane().search_input.is_some()
         {
@@ -987,9 +1000,14 @@ impl App {
                         self.expand_group(&group);
                     }
                 }
-                KeyCode::Char('d') => {
-                    if let Some(SidebarRow::Collection(index)) = self.selected_sidebar_row() {
-                        self.confirm_delete(index);
+                KeyCode::Char('d') => match self.selected_sidebar_row() {
+                    Some(SidebarRow::Collection(index)) => self.confirm_delete(index),
+                    Some(SidebarRow::Group(group)) => self.request_delete_group(&group),
+                    None => {}
+                },
+                KeyCode::Char('r') => {
+                    if let Some(SidebarRow::Group(group)) = self.selected_sidebar_row() {
+                        self.open_rename_group(&group);
                     }
                 }
                 KeyCode::Char('g') => self.open_move_dialog(),
@@ -1259,6 +1277,10 @@ impl App {
             }
             return;
         }
+        if let Some(dialog) = &mut self.rename_group {
+            insert_paste(&mut dialog.input, text);
+            return;
+        }
         if let Some(dialog) = &mut self.import_dialog {
             dialog.input.insert_str(text);
             return;
@@ -1352,6 +1374,103 @@ impl App {
                 self.select_first_sidebar_row();
             }
         }
+    }
+
+    fn open_rename_group(&mut self, group: &str) {
+        self.rename_group = Some(RenameGroupDialog {
+            old: group.to_string(),
+            input: Input::new(group.to_string()),
+        });
+    }
+
+    fn handle_rename_group(&mut self, event: &Event, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.rename_group = None,
+            KeyCode::Enter => self.finish_rename_group(),
+            _ => {
+                if let Some(dialog) = &mut self.rename_group {
+                    dialog.input.handle_event(event);
+                }
+            }
+        }
+    }
+
+    fn finish_rename_group(&mut self) {
+        let Some(dialog) = self.rename_group.as_ref() else {
+            return;
+        };
+        let old = dialog.old.clone();
+        let new = dialog.input.value().trim().to_string();
+
+        if new.is_empty() {
+            self.status = Some(StatusMessage::error("Nama group tidak boleh kosong"));
+            return;
+        }
+        if new.chars().count() > MAX_SAVE_NAME {
+            self.status = Some(StatusMessage::error(format!(
+                "Nama maksimal {MAX_SAVE_NAME} karakter"
+            )));
+            return;
+        }
+        if new == old {
+            self.rename_group = None;
+            return;
+        }
+        if self.all_groups().iter().any(|group| group == &new) {
+            self.status = Some(StatusMessage::error(format!("Group '{new}' sudah ada")));
+            return;
+        }
+
+        for collection in &mut self.collections {
+            if collection.group == old {
+                collection.group = new.clone();
+                collection.updated_at = now_ms();
+            }
+        }
+        for pane in &mut self.tabs {
+            if pane.group == old {
+                pane.group = new.clone();
+            }
+        }
+
+        self.groups.retain(|group| group != &old);
+        self.groups.push(new.clone());
+        self.groups.sort();
+        self.groups.dedup();
+        self.expanded_groups.remove(&old);
+        self.expanded_groups.insert(new.clone());
+        if self.group_filter.as_deref() == Some(old.as_str()) {
+            self.group_filter = Some(new.clone());
+        }
+
+        self.rename_group = None;
+        self.persist(Some(format!("Group diganti: {old} → {new}")));
+        self.select_group_row(&new);
+    }
+
+    fn request_delete_group(&mut self, group: &str) {
+        let count = self
+            .collections
+            .iter()
+            .filter(|collection| collection.group == group)
+            .count();
+        if count > 0 {
+            self.status = Some(StatusMessage::error(format!(
+                "Group '{group}' masih berisi {count} collection"
+            )));
+            return;
+        }
+        self.confirm = Some(ConfirmKind::DeleteGroup(group.to_string()));
+    }
+
+    fn delete_group(&mut self, group: &str) {
+        self.groups.retain(|existing| existing != group);
+        self.expanded_groups.remove(group);
+        if self.group_filter.as_deref() == Some(group) {
+            self.group_filter = None;
+        }
+        self.persist(Some(format!("Group dihapus: {group}")));
+        self.clamp_sidebar();
     }
 
     pub fn all_groups(&self) -> Vec<String> {
@@ -1997,6 +2116,10 @@ impl App {
         match kind {
             ConfirmKind::DeleteCollection(index) => self.delete_collection(index),
             ConfirmKind::OverwriteCollection(_) => self.overwrite_confirmed(),
+            ConfirmKind::DeleteGroup(name) => {
+                self.delete_group(&name);
+                self.confirm = None;
+            }
             ConfirmKind::ClosePane(id) => {
                 self.confirm = None;
                 self.close_pane(id);
@@ -2297,8 +2420,9 @@ SIDEBAR
   Left/Right, h/l  Lipat/buka group
   /                Cari collection (nama/URL/method/group)
   Esc              Hapus filter pencarian
+  r                Rename group
   g                Pindah collection ke group
-  d                Hapus collection
+  d                Hapus collection/group kosong
   [ / ]            Filter group
 
 REQUEST
@@ -2845,6 +2969,88 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn rename_group_updates_collections_tabs_and_persists() {
+        let path = temp_path("rename-group");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Empty".to_string()],
+            None,
+        );
+        app.open_collection(0);
+        app.open_rename_group("Demo");
+        if let Some(dialog) = &mut app.rename_group {
+            dialog.input = Input::new("Staging".to_string());
+        }
+        app.finish_rename_group();
+
+        assert_eq!(app.collections[0].group, "Staging");
+        assert_eq!(app.pane().group, "Staging");
+        assert!(app.all_groups().contains(&"Staging".to_string()));
+        assert!(!app.all_groups().contains(&"Demo".to_string()));
+        assert!(app.all_groups().contains(&"Empty".to_string()));
+
+        let loaded = crate::storage::load(&path);
+        assert_eq!(loaded.collections[0].group, "Staging");
+        assert!(loaded.groups.contains(&"Empty".to_string()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rename_group_rejects_existing_name() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            Vec::new(),
+            None,
+        );
+        app.open_rename_group("Demo");
+        if let Some(dialog) = &mut app.rename_group {
+            dialog.input = Input::new("Other".to_string());
+        }
+        app.finish_rename_group();
+
+        assert!(app.rename_group.is_some());
+        assert_eq!(app.collections[0].group, "Demo");
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn delete_empty_group_requires_confirmation() {
+        let path = temp_path("delete-group");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo")],
+            vec!["Empty".to_string()],
+            None,
+        );
+        app.request_delete_group("Empty");
+        assert_eq!(
+            app.confirm,
+            Some(ConfirmKind::DeleteGroup("Empty".to_string()))
+        );
+        app.apply_confirm(ConfirmKind::DeleteGroup("Empty".to_string()));
+
+        assert!(!app.all_groups().contains(&"Empty".to_string()));
+        let loaded = crate::storage::load(&path);
+        assert!(!loaded.groups.contains(&"Empty".to_string()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn delete_nonempty_group_is_rejected() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![collection("Alpha", "Demo")],
+            Vec::new(),
+            None,
+        );
+        app.request_delete_group("Demo");
+        assert!(app.confirm.is_none());
+        assert!(app.status.is_some());
     }
 
     #[test]

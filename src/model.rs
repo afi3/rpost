@@ -193,6 +193,7 @@ pub enum PaneMode {
 pub enum ConfirmKind {
     DeleteCollection(usize),
     OverwriteCollection(String),
+    DeleteGroup(String),
     ClosePane(u64),
     Quit,
 }

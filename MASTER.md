@@ -18,7 +18,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`.
 - Request builder: URL, query params, headers, raw JSON body.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
-- Koleksi: simpan, muat, timpa, hapus, pilih group, dan pindah group langsung dari sidebar.
+- Koleksi: simpan, muat, timpa, hapus, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
 - Group kosong tetap ditampilkan dan disimpan.
 - Import perintah `curl` satu baris ke tab baru.
 - Navigasi keyboard penuh, ditambah klik dan scroll mouse pada elemen utama.
@@ -172,7 +172,7 @@ struct RequestPane {
 }
 ```
 
-`ConfirmKind` mencakup hapus collection, timpa collection, tutup pane, dan keluar.
+`ConfirmKind` mencakup hapus collection, timpa collection, hapus group, tutup pane, dan keluar. `RenameGroupDialog` menyimpan nama lama + input nama baru.
 
 ### 4.3 State `App`
 
@@ -363,6 +363,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
   - Import: editor multiline curl + hint; `Ctrl+S`/`F5`/`Ctrl+Enter` impor.
   - Export: preview perintah curl + hint copy/scroll.
   - Pindah group: daftar group + `+ Group baru…`, atau input group baru.
+  - Rename group: input nama baru.
   - Konfirmasi: hapus/timpa, `y`/`n`.
 
 Warna:
@@ -418,7 +419,8 @@ Warna:
 | Sidebar | `Left`/`Right`, `h`/`l` | Group: lipat/buka. `Left` pada collection: pilih parent group |
 | Sidebar | `/` | Cari collection berdasarkan nama/URL/method/group |
 | Sidebar | `Esc` | Hapus filter pencarian sidebar |
-| Sidebar | `d` | Konfirmasi hapus koleksi (hanya pada collection) |
+| Sidebar | `d` | Collection: konfirmasi hapus. Group kosong: konfirmasi hapus group. Group berisi: error |
+| Sidebar | `r` | Rename group terpilih |
 | Sidebar | `g` | Dialog pindah group (hanya pada collection) |
 | Sidebar | `[` / `]` | Siklus filter group, termasuk group kosong |
 | Method | `Left`/`Right`, `m` | Siklus method |
@@ -556,11 +558,16 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - `Enter` menyimpan query sebagai filter; `Esc` menghapus filter.
 - Selection direset ke baris collection pertama yang terlihat.
 
-### 7.14 Group & hapus
+### 7.14 Group management & hapus
 
 - Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
-- `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
-- Setiap perubahan koleksi langsung disimpan atomik. Gagal simpan → banner error; state in-memory tetap.
+- `r` pada group row membuka input rename; nama di-trim, kosong atau > 80 karakter ditolak.
+- Rename ke nama yang sudah ada ditolak (tidak merge).
+- Rename memperbarui semua collection di group, `pane.group` tab yang memuatnya, daftar group eksplisit, expanded set, dan group filter jika cocok; lalu persist.
+- `d` pada group kosong meminta konfirmasi hapus; group berisi ditolak dengan pesan jumlah collection.
+- Hapus group menghapus dari daftar eksplisit dan expanded set; filter kembali ke `All` jika group itu sedang difilter.
+- `d` pada collection menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
+- Setiap perubahan langsung disimpan atomik. Gagal simpan → banner error; state in-memory tetap.
 
 ---
 
@@ -727,6 +734,7 @@ cargo test
 | Search | `/` → ketik → Enter → `n/N`; status `1/N` |
 | Tab safety | Edit → judul `*`; `x`/`q` meminta konfirmasi; `D` menduplikasi tab |
 | Sidebar search | `/` → `beta` → Enter → hanya Beta; Esc → semua group kembali |
+| Group manage | `r` rename → semua collection pindah nama; `d` pada group kosong → konfirmasi hapus |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
@@ -771,5 +779,6 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] `v` menampilkan response headers; `/` + `n/N` mencari body.
 - [ ] Tab dirty bertanda `*`; tutup/keluar meminta konfirmasi; `D` menduplikasi tab.
 - [ ] `/` memfilter sidebar berdasarkan nama/URL/method/group; `Esc` menghapus filter.
+- [ ] `r` me-rename group beserta semua collection-nya; `d` menghapus group kosong setelah konfirmasi.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.

@@ -67,6 +67,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.move_dialog.is_some() {
         draw_move_popup(frame, app, area);
     }
+    if app.rename_group.is_some() {
+        draw_rename_group_popup(frame, app, area);
+    }
     if app.export_dialog.is_some() {
         draw_export_popup(frame, app, area);
     }
@@ -808,6 +811,21 @@ fn draw_help_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
+fn draw_rename_group_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let width = (area.width * 3 / 5).clamp(30, 54).min(area.width);
+    let rect = centered_rect(width, 3, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Rename group");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let Some(dialog) = &app.rename_group else {
+        return;
+    };
+    draw_input_line(frame, inner, &dialog.input, "Nama: ", true);
+}
+
 fn draw_export_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     let width = (area.width * 9 / 10).clamp(40, 110).min(area.width);
     let height = 18.min(area.height);
@@ -947,6 +965,7 @@ fn draw_confirm_popup(frame: &mut Frame, app: &App, area: Rect, kind: &ConfirmKi
             ("Hapus koleksi", format!("Hapus '{name}'?"))
         }
         ConfirmKind::OverwriteCollection(name) => ("Timpa koleksi", format!("Timpa '{name}'?")),
+        ConfirmKind::DeleteGroup(name) => ("Hapus group", format!("Hapus group kosong '{name}'?")),
         ConfirmKind::ClosePane(id) => {
             let name = app
                 .tabs
@@ -1043,6 +1062,9 @@ fn hints(app: &App) -> String {
     if app.save_dialog.is_some() {
         return "Tab ganti field · Enter simpan · Esc batal".to_string();
     }
+    if app.rename_group.is_some() {
+        return "Enter rename · Esc batal".to_string();
+    }
     if app.import_dialog.is_some() {
         return "Ctrl+S/F5 import · Enter baris baru · Esc batal".to_string();
     }
@@ -1068,7 +1090,9 @@ fn hints(app: &App) -> String {
         PaneMode::Loading => "Esc batalkan".to_string(),
         PaneMode::Normal => {
             let base = match app.focus {
-                Focus::Sidebar => "Enter buka/lipat · / cari · g pindah · d hapus".to_string(),
+                Focus::Sidebar => {
+                    "Enter buka/lipat · / cari · r rename · g pindah · d hapus".to_string()
+                }
                 Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
                 Focus::Url => "i edit · m method · y copy · E export · Ctrl+S kirim".to_string(),
                 Focus::Sections => "←/→ pilih bagian · Enter konten".to_string(),
@@ -1120,7 +1144,7 @@ fn format_size(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, ExportDialog, MoveDialog};
+    use crate::app::{App, ExportDialog, MoveDialog, RenameGroupDialog};
     use crate::model::{Collection, EditTarget, Focus, Method, PaneMode, ResponseData, Row};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
@@ -1380,6 +1404,23 @@ mod tests {
 
         let text = render_text(&mut app, 120, 34);
         assert!(text.contains("Cari:"));
+    }
+
+    #[test]
+    fn renders_rename_group_dialog() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.rename_group = Some(RenameGroupDialog {
+            old: "Demo".to_string(),
+            input: Input::new("Staging".to_string()),
+        });
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Rename group"));
+        assert!(text.contains("Nama: Staging"));
     }
 
     #[test]
