@@ -203,6 +203,8 @@ fn prepare(spec: &RequestSpec) -> Result<PreparedRequest, String> {
         Method::Put => reqwest::Method::PUT,
         Method::Patch => reqwest::Method::PATCH,
         Method::Delete => reqwest::Method::DELETE,
+        Method::Head => reqwest::Method::HEAD,
+        Method::Options => reqwest::Method::OPTIONS,
     };
 
     Ok(PreparedRequest {

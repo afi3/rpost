@@ -14,6 +14,8 @@ pub enum Method {
     Put,
     Patch,
     Delete,
+    Head,
+    Options,
 }
 
 impl Method {
@@ -24,6 +26,8 @@ impl Method {
             Self::Put => "PUT",
             Self::Patch => "PATCH",
             Self::Delete => "DELETE",
+            Self::Head => "HEAD",
+            Self::Options => "OPTIONS",
         }
     }
 
@@ -33,7 +37,9 @@ impl Method {
             Self::Post => Self::Put,
             Self::Put => Self::Patch,
             Self::Patch => Self::Delete,
-            Self::Delete => Self::Get,
+            Self::Delete => Self::Head,
+            Self::Head => Self::Options,
+            Self::Options => Self::Get,
         }
     }
 
@@ -329,6 +335,8 @@ mod tests {
             Method::Put,
             Method::Patch,
             Method::Delete,
+            Method::Head,
+            Method::Options,
         ];
         let mut method = Method::Get;
         let mut seen = Vec::new();

@@ -15,7 +15,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 
 - Beberapa request tab terbuka sekaligus; tiap tab punya builder, response, dan status loading sendiri.
 - Koleksi tersimpan dalam **group**; sidebar berbentuk pohon group → collection, bisa difilter per group dan dicari.
-- Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`.
+- Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
 - Request builder: URL, query params, headers, raw JSON body.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
 - Koleksi: simpan, muat, timpa, hapus, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
@@ -105,7 +105,7 @@ Aturan dependensi: `model` tidak mengimpor modul lain; `app` boleh mengimpor `mo
 ### 4.1 Tipe inti
 
 ```rust
-enum Method { Get, Post, Put, Patch, Delete }
+enum Method { Get, Post, Put, Patch, Delete, Head, Options }
 enum Focus { Sidebar, Method, Url, Sections, RequestContent, Response }
 enum RequestSection { Params, Headers, Body }
 enum PaneMode { Normal, Editing(EditTarget), Loading }
@@ -250,7 +250,7 @@ Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil
 ### 5.3 Body
 
 - Body dikirim hanya untuk `POST`, `PUT`, `PATCH`.
-- `GET` dan `DELETE` mengabaikan body.
+- `GET`, `DELETE`, `HEAD`, dan `OPTIONS` mengabaikan body.
 - Jika body non-kosong dan `Content-Type` efektif mengandung `application/json`:
   - Parse dengan `serde_json::from_str::<serde_json::Value>`.
   - Gagal → blokir kirim, tampilkan `JSON body tidak valid: <error>`.
@@ -304,16 +304,18 @@ Perintah `I` membuka editor multiline. `Ctrl+S`/`F5`/`Ctrl+Enter` memanggil `cur
 
 - `curl` opsional; URL posisional atau `--url`.
 - `-X/--request`, `-H/--header`, `-d/--data/--data-raw/--data-binary/--data-urlencode`, `--json`.
+- `-I/--head` → method `HEAD`; `-X HEAD`/`-X OPTIONS` juga didukung.
 - `-G/--get` memindahkan data ke params.
 - `-u/--user` → `Authorization: Basic ...` (base64 internal).
 - `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (hanya `name=value`).
 - Kutip tunggal/ganda, escape backslash, line continuation `\` + newline.
 - Dialog import berupa editor multiline: paste mempertahankan newline, termasuk body JSON multi-baris.
 - Flag umum yang diabaikan: `-s`, `-S`, `-L`, `-k`, `-v`, `-i`, `--compressed`, `--http2`.
-- Ditolak dengan pesan: `-F/--form`, `-I/--head`, `-T/--upload-file`, `-K/--config`, data `@file`.
+- Ditolak dengan pesan: `-F/--form`, `-T/--upload-file`, `-K/--config`, data `@file`.
 - Body data tanpa header → `Content-Type: application/x-www-form-urlencoded`.
 - `--json` → body JSON + `Content-Type: application/json`.
-- `-X GET`/`DELETE` dengan body → error (body akan diabaikan oleh client).
+- `-X GET`/`DELETE`/`HEAD`/`OPTIONS` dengan body → error (body akan diabaikan oleh client).
+- `-I`/`--head` yang digabung dengan `-X` selain `HEAD` → error.
 - URL tanpa scheme → prefix `http://`.
 
 ### 5.7 Export curl
@@ -431,7 +433,7 @@ Warna:
 | Sidebar | `r` | Rename group terpilih |
 | Sidebar | `g` | Dialog pindah group (hanya pada collection) |
 | Sidebar | `[` / `]` | Siklus filter group, termasuk group kosong |
-| Method | `Left`/`Right`, `m` | Siklus method |
+| Method | `Left`/`Right`, `m` | Siklus method: GET → POST → PUT → PATCH → DELETE → HEAD → OPTIONS → GET |
 | Url | `i`/`Enter` | Edit URL |
 | Url | `m` | Siklus method |
 | Sections | `Left`/`Right`, `h`/`l` | Pindah Params/Headers/Body |
@@ -774,7 +776,7 @@ cargo test
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/status |
-| `curl` | Import: `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
+| `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay; history overlay |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
@@ -803,6 +805,7 @@ cargo test
 | Group manage | `r` rename → semua collection pindah nama; `d` pada group kosong → konfirmasi hapus |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
 | History | Kirim request → `H` → status/URL tampil → Enter → tab `History`; restart → entry tetap; `d` menghapus |
+| HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
@@ -834,7 +837,7 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] `s` menyimpan `Name` + `Group`; group default `General`.
 - [ ] `n`, `x`, `Ctrl+Left/Right` mengelola beberapa tab request.
 - [ ] Membuka koleksi yang sudah terbuka me-reuse tab; koleksi lain membuka tab baru.
-- [ ] Method dan URL punya block berlabel sendiri; placeholder URL tampil.
+- [ ] Method `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS` dan URL punya block berlabel sendiri; placeholder URL tampil.
 - [ ] `I` mengimpor curl yang didukung dan menolak yang tidak didukung dengan pesan jelas.
 - [ ] Setiap tab punya response/loading sendiri; hasil HTTP kembali ke tab asal (`tab_id`).
 - [ ] `Esc` saat loading meng-abort hanya tab aktif.

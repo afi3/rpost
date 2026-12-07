@@ -23,6 +23,7 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
     let mut data: Vec<String> = Vec::new();
     let mut json_body = None;
     let mut get_mode = false;
+    let mut head_mode = false;
     let mut user = None;
     let mut user_agent = None;
     let mut referer = None;
@@ -76,7 +77,7 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
                 "referer" => referer = Some(take_value(&tokens, &mut index, inline, "--referer")?),
                 "cookie" => cookie = Some(take_value(&tokens, &mut index, inline, "--cookie")?),
                 "form" => return Err("Import multipart (-F) belum didukung".to_string()),
-                "head" => return Err("Method HEAD belum didukung".to_string()),
+                "head" => head_mode = true,
                 "upload-file" => return Err("Upload file (-T) belum didukung".to_string()),
                 "config" => return Err("File konfigurasi curl (-K) belum didukung".to_string()),
                 "output" | "write-out" | "max-time" | "connect-timeout" | "retry" | "proxy"
@@ -137,7 +138,7 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
                     }
                     'G' => get_mode = true,
                     'F' => return Err("Import multipart (-F) belum didukung".to_string()),
-                    'I' => return Err("Method HEAD belum didukung".to_string()),
+                    'I' => head_mode = true,
                     'T' => return Err("Upload file (-T) belum didukung".to_string()),
                     'K' => return Err("File konfigurasi curl (-K) belum didukung".to_string()),
                     _ => {}
@@ -150,6 +151,15 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
 
         url = Some(token);
         index += 1;
+    }
+
+    if head_mode {
+        if let Some(existing) = method
+            && existing != Method::Head
+        {
+            return Err("-I/--head tidak bisa digabung dengan -X selain HEAD".to_string());
+        }
+        method = Some(Method::Head);
     }
 
     if get_mode && json_body.is_some() {
@@ -347,6 +357,8 @@ fn parse_method(value: &str) -> Result<Method, String> {
         "PUT" => Ok(Method::Put),
         "PATCH" => Ok(Method::Patch),
         "DELETE" => Ok(Method::Delete),
+        "HEAD" => Ok(Method::Head),
+        "OPTIONS" => Ok(Method::Options),
         other => Err(format!("Method {other} belum didukung")),
     }
 }
@@ -593,6 +605,38 @@ mod tests {
         assert_eq!(request.url, "https://api.example.com/users");
         assert!(request.body.is_empty());
         assert!(request.params.is_empty());
+    }
+
+    #[test]
+    fn imports_head_with_short_flag() {
+        let request = parse("curl -I https://api.example.com/status").unwrap();
+        assert_eq!(request.method, Method::Head);
+        assert_eq!(request.url, "https://api.example.com/status");
+        assert!(request.body.is_empty());
+    }
+
+    #[test]
+    fn imports_options_and_exports_head() {
+        let request = parse("curl -X OPTIONS https://api.example.com/items").unwrap();
+        assert_eq!(request.method, Method::Options);
+
+        let spec = RequestSpec {
+            method: Method::Head,
+            url: "https://api.example.com/status".to_string(),
+            params: Vec::new(),
+            headers: Vec::new(),
+            body: "ignored".to_string(),
+        };
+        assert_eq!(
+            export(&spec).unwrap(),
+            "curl -X HEAD 'https://api.example.com/status'\n"
+        );
+    }
+
+    #[test]
+    fn rejects_head_flag_with_conflicting_method() {
+        let error = parse("curl -I -X POST https://api.example.com").unwrap_err();
+        assert!(error.contains("tidak bisa digabung"));
     }
 
     #[test]
