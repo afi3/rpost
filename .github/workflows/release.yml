@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/rp dist/rp
+          tar -czf "rpost-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C dist rp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: rpost-*.tar.gz
+          if-no-files-found: error
+
+  macos-universal:
+    name: macOS universal
+    runs-on: macos-14
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build arm64
+        run: cargo build --release --target aarch64-apple-darwin
+      - name: Build x86_64
+        run: cargo build --release --target x86_64-apple-darwin
+      - name: Package universal binary
+        run: |
+          mkdir -p dist
+          lipo -create \
+            target/aarch64-apple-darwin/release/rp \
+            target/x86_64-apple-darwin/release/rp \
+            -output dist/rp
+          tar -czf "rpost-${GITHUB_REF_NAME}-universal-apple-darwin.tar.gz" -C dist rp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: rpost-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [linux-x86_64, macos-universal]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum *.tar.gz > checksums.txt
+          cat checksums.txt
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/*.tar.gz \
+            dist/checksums.txt \
+            --title "rpost $GITHUB_REF_NAME" \
+            --generate-notes

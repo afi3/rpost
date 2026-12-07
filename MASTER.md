@@ -24,6 +24,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Navigasi keyboard penuh, ditambah klik, scroll, dan drag tab dengan mouse.
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
 - Penanda tab dirty, konfirmasi tutup/keluar, dan duplikasi tab.
+- Distribusi rilis `v0.1.0` dengan installer `curl` untuk Linux x86_64 dan macOS universal.
 - Session restore: tab, builder yang belum disimpan, tab aktif, expanded group, filter group, dan query sidebar dipulihkan saat start.
 - Riwayat request: 100 entri terakhir, overlay `H`, buka entri ke tab baru, dan hapus entri.
 - Copy URL/body/response via OSC52 dan overlay bantuan `?`.
@@ -60,7 +61,7 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 ratatui-textarea = "0.9.5"
 tui-input = "0.15.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "http2", "json", "gzip"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "json", "gzip"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
@@ -76,7 +77,7 @@ Alasan keputusan:
 | `crossterm` fitur `event-stream`, `osc52` | `EventStream` untuk `tokio::select!`; copy export via OSC52 |
 | `ratatui-textarea` | Editor multiline untuk Body; 0.9.x kompatibel dengan ratatui 0.30 |
 | `tui-input` | Line editor untuk URL, sel tabel, nama/group, import curl |
-| `reqwest` `native-tls` | macOS memakai Security.framework, tanpa cmake/aws-lc. Linux butuh `libssl-dev` |
+| `reqwest` `rustls` | TLS portabel tanpa OpenSSL runtime; binary Linux tidak bergantung `libssl` |
 | `reqwest` tanpa `system-proxy` | Proxy adalah non-goal; perilaku deterministik |
 | `serde` fitur `derive` | Schema storage |
 
@@ -822,7 +823,19 @@ cargo test
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab; wheel response; help overlay; history overlay; clear-history confirm; rename collection |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
-### 10.3 Smoke test PTY
+### 10.3 Instalasi
+
+- `sh -n install.sh`.
+- Smoke test installer dengan mock release HTTP: download tarball + checksums, verifikasi SHA-256, ekstrak, pasang ke `RP_INSTALL_DIR`, dan binary identik dengan sumber.
+- Workflow rilis memakai asset:
+
+```text
+rpost-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+rpost-v0.1.0-universal-apple-darwin.tar.gz
+checksums.txt
+```
+
+### 10.4 Smoke test PTY
 
 | Skenario | Ekspektasi |
 |---|---|
@@ -875,6 +888,20 @@ cargo run
 
 CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 
+Rilis dibuat dengan tag `v*`:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` membangun:
+
+- Linux x86_64 di Ubuntu 22.04 (glibc 2.35+).
+- macOS universal (`aarch64` + `x86_64` via `lipo`).
+- `checksums.txt` SHA-256.
+- GitHub Release berisi tarball + checksums.
+
 ---
 
 ## 12. Acceptance Criteria
@@ -908,3 +935,22 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] `Ctrl+F` memformat JSON body valid dan menolak JSON invalid/kosong tanpa mengubah isi.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
+- [ ] Tag `v0.1.0` menghasilkan release Linux x86_64 + macOS universal + `checksums.txt`.
+- [ ] `curl -fsSL .../install.sh | sh` memasang `rp` ke `~/.local/bin` setelah verifikasi checksum.
+
+
+---
+
+## 13. Distribusi
+
+- Versi rilis: `0.1.0`; tag: `v0.1.0`.
+- Installer: `install.sh` di root repo.
+- Mendukung:
+  - Linux x86_64, asset `x86_64-unknown-linux-gnu` (glibc 2.35+).
+  - macOS universal, asset `universal-apple-darwin` (Intel + Apple Silicon).
+- Default install dir: `$HOME/.local/bin`; override `RP_INSTALL_DIR`.
+- Override versi: `RP_VERSION`; override base URL (mirror/testing): `RP_BASE_URL`.
+- Installer mengunduh tarball + `checksums.txt`, memverifikasi SHA-256, lalu `install -m 0755`.
+- Installer dari `main` mengambil tag terbaru via GitHub API; fallback ke `0.1.0`.
+- Linux ARM64 belum memiliki build rilis; install dari source.
+- Release workflow: `.github/workflows/release.yml`, trigger tag `v*`, permission `contents: write`.
