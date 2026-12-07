@@ -288,3 +288,7 @@ Bukan tujuan proyek ini:
 - Import/export Postman/OpenAPI, folder bertingkat.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
 - Syntax highlighting, plugin, dan halaman pengaturan UI.
+
+## Lisensi
+
+MIT. Lihat [`LICENSE`](LICENSE).

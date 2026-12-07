@@ -25,7 +25,8 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/rp dist/rp
-          tar -czf "rpost-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C dist rp
+          cp LICENSE dist/LICENSE
+          tar -czf "rpost-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C dist rp LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
@@ -53,7 +54,8 @@ jobs:
             target/aarch64-apple-darwin/release/rp \
             target/x86_64-apple-darwin/release/rp \
             -output dist/rp
-          tar -czf "rpost-${GITHUB_REF_NAME}-universal-apple-darwin.tar.gz" -C dist rp
+          cp LICENSE dist/LICENSE
+          tar -czf "rpost-${GITHUB_REF_NAME}-universal-apple-darwin.tar.gz" -C dist rp LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: macos-universal

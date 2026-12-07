@@ -899,6 +899,7 @@ git push origin v0.1.0
 
 - Linux x86_64 di Ubuntu 22.04 (glibc 2.35+).
 - macOS universal (`aarch64` + `x86_64` via `lipo`).
+- Tarball berisi binary `rp` + `LICENSE`.
 - `checksums.txt` SHA-256.
 - GitHub Release berisi tarball + checksums.
 
