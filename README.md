@@ -33,7 +33,7 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 
 ## Kebutuhan
 
-- macOS atau Linux x86_64
+- macOS atau Linux (x86_64/ARM64)
 - Terminal dengan dukungan warna 256 dan alternate screen
 - OSC52 untuk fitur copy (beberapa terminal/tmux memerlukan konfigurasi)
 - Untuk build dari source: Rust 1.88+, C toolchain, dan CMake (aws-lc untuk TLS)
@@ -45,6 +45,7 @@ Rilis `v0.1.0` menyediakan:
 | Platform | Asset |
 |---|---|
 | Linux x86_64 (glibc 2.35+) | `rpost-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 (glibc 2.35+) | `rpost-v0.1.0-aarch64-unknown-linux-gnu.tar.gz` |
 | macOS Intel + Apple Silicon | `rpost-v0.1.0-universal-apple-darwin.tar.gz` |
 
 Instal versi rilis `v0.1.0`:
@@ -72,8 +73,6 @@ Override:
 curl -fsSL https://raw.githubusercontent.com/afi3/rpost/v0.1.0/install.sh \
   | RP_VERSION=0.1.0 RP_INSTALL_DIR="$HOME/bin" sh
 ```
-
-Linux ARM64 belum memiliki build rilis; gunakan build dari source.
 
 Manual download: <https://github.com/afi3/rpost/releases/tag/v0.1.0>.
 

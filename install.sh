@@ -23,7 +23,7 @@ case "$uname_s" in
     Linux)
         case "$uname_m" in
             x86_64|amd64) default_target="x86_64-unknown-linux-gnu" ;;
-            aarch64|arm64) die "build Linux aarch64 belum tersedia; build dari source: https://github.com/$REPO#build-dan-jalankan" ;;
+            aarch64|arm64) default_target="aarch64-unknown-linux-gnu" ;;
             *) die "arsitektur Linux tidak didukung: $uname_m" ;;
         esac
         ;;

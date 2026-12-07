@@ -831,6 +831,7 @@ cargo test
 
 ```text
 rpost-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+rpost-v0.1.0-aarch64-unknown-linux-gnu.tar.gz
 rpost-v0.1.0-universal-apple-darwin.tar.gz
 checksums.txt
 ```
@@ -897,7 +898,7 @@ git push origin v0.1.0
 
 `.github/workflows/release.yml` membangun:
 
-- Linux x86_64 di Ubuntu 22.04 (glibc 2.35+).
+- Linux x86_64 dan ARM64 di Ubuntu 22.04 (glibc 2.35+).
 - macOS universal (`aarch64` + `x86_64` via `lipo`).
 - Tarball berisi binary `rp` + `LICENSE`.
 - `checksums.txt` SHA-256.
@@ -948,10 +949,10 @@ git push origin v0.1.0
 - Installer: `install.sh` di root repo.
 - Mendukung:
   - Linux x86_64, asset `x86_64-unknown-linux-gnu` (glibc 2.35+).
+  - Linux ARM64, asset `aarch64-unknown-linux-gnu` (glibc 2.35+).
   - macOS universal, asset `universal-apple-darwin` (Intel + Apple Silicon).
 - Default install dir: `$HOME/.local/bin`; override `RP_INSTALL_DIR`.
 - Override versi: `RP_VERSION`; override base URL (mirror/testing): `RP_BASE_URL`.
 - Installer mengunduh tarball + `checksums.txt`, memverifikasi SHA-256, lalu `install -m 0755`.
 - Installer dari `main` mengambil tag terbaru via GitHub API; fallback ke `0.1.0`.
-- Linux ARM64 belum memiliki build rilis; install dari source.
 - Release workflow: `.github/workflows/release.yml`, trigger tag `v*`, permission `contents: write`.
