@@ -1322,6 +1322,11 @@ impl App {
                     Some(SidebarRow::Collection(index)) => self.open_rename_collection(index),
                     None => {}
                 },
+                KeyCode::Char('c') => {
+                    if let Some(SidebarRow::Collection(index)) = self.selected_sidebar_row() {
+                        self.duplicate_collection(index);
+                    }
+                }
                 KeyCode::Char('g') => self.open_move_dialog(),
                 KeyCode::Char('/') => self.open_sidebar_search(),
                 KeyCode::Char('[') => self.cycle_group_filter(-1),
@@ -2662,6 +2667,44 @@ impl App {
         }
     }
 
+    fn duplicate_collection(&mut self, index: usize) {
+        let Some(original) = self.collections.get(index).cloned() else {
+            return;
+        };
+        let name = self.duplicate_collection_name(&original.name);
+        let mut copy = original;
+        copy.name = name.clone();
+        copy.updated_at = now_ms();
+        let group = copy.group.clone();
+        self.collections.push(copy);
+        self.remember_group(&group);
+        let new_index = self.collections.len() - 1;
+        self.persist(Some(format!("Collection disalin: {name}")));
+        self.select_collection_visible(new_index);
+    }
+
+    fn duplicate_collection_name(&self, name: &str) -> String {
+        let mut counter = 1;
+        loop {
+            let suffix = if counter == 1 {
+                " (copy)".to_string()
+            } else {
+                format!(" (copy {counter})")
+            };
+            let available = MAX_SAVE_NAME.saturating_sub(suffix.chars().count());
+            let base: String = name.chars().take(available).collect();
+            let candidate = format!("{}{}", base.trim_end(), suffix);
+            if !self
+                .collections
+                .iter()
+                .any(|collection| collection.name == candidate)
+            {
+                return candidate;
+            }
+            counter += 1;
+        }
+    }
+
     fn duplicate_tab(&mut self) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
@@ -3380,6 +3423,59 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn duplicate_collection_copies_fields_and_persists() {
+        let path = temp_path("duplicate-collection");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        app.duplicate_collection(0);
+
+        assert_eq!(app.collections.len(), 3);
+        let copy = &app.collections[2];
+        assert_eq!(copy.name, "Alpha (copy)");
+        assert_eq!(copy.group, "Demo");
+        assert_eq!(copy.url, "https://example.com/items");
+        assert_eq!(copy.params.len(), 1);
+        assert_eq!(copy.headers.len(), 1);
+        assert!(copy.updated_at > 0);
+
+        let loaded = storage::load(&path);
+        assert_eq!(loaded.collections.len(), 3);
+        assert_eq!(loaded.collections[2].name, "Alpha (copy)");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn duplicate_collection_names_increment_and_fit_limit() {
+        let path = temp_path("duplicate-collection-name");
+        let mut long_name = "x".repeat(MAX_SAVE_NAME);
+        let mut app = App::new(
+            path.clone(),
+            vec![
+                collection("Alpha", "Demo"),
+                collection("Alpha (copy)", "Demo"),
+            ],
+            vec!["Demo".to_string()],
+            None,
+        );
+        app.duplicate_collection(0);
+        assert_eq!(app.collections[2].name, "Alpha (copy 2)");
+
+        long_name.truncate(MAX_SAVE_NAME);
+        app.collections[0].name = long_name.clone();
+        app.duplicate_collection(0);
+        let copy = &app.collections[app.collections.len() - 1];
+        assert!(copy.name.chars().count() <= MAX_SAVE_NAME);
+        assert!(copy.name.ends_with(" (copy)"));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

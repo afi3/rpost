@@ -18,7 +18,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
 - Request builder: URL, query params, headers, raw JSON body.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
-- Koleksi: simpan, muat, timpa, hapus, rename, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
+- Koleksi: simpan, muat, timpa, hapus, rename, duplikasi, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
 - Group kosong tetap ditampilkan dan disimpan.
 - Import perintah `curl` satu baris ke tab baru.
 - Navigasi keyboard penuh, ditambah klik dan scroll mouse pada elemen utama.
@@ -432,6 +432,7 @@ Warna:
 | Sidebar | `Esc` | Hapus filter pencarian sidebar |
 | Sidebar | `d` | Collection: konfirmasi hapus. Group kosong: konfirmasi hapus group. Group berisi: error |
 | Sidebar | `r` | Rename group atau collection terpilih |
+| Sidebar | `c` | Duplikasi collection terpilih |
 | Sidebar | `g` | Dialog pindah group (hanya pada collection) |
 | Sidebar | `[` / `]` | Siklus filter group, termasuk group kosong |
 | Method | `Left`/`Right`, `m` | Siklus method: GET → POST → PUT → PATCH → DELETE → HEAD → OPTIONS → GET |
@@ -600,6 +601,15 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Rename memperbarui `collection.name`, `updated_at`, dan `current_name` semua tab yang memuat collection tersebut; builder, dirty flag, dan response tidak berubah.
 - Persist atomik; selection tetap mengikuti filter sidebar jika row masih terlihat, jika tidak di-clamp.
 - Status sukses: `Collection diganti: <lama> → <baru>`.
+
+### 7.17 Duplikasi collection
+
+- `c` pada collection row menyalin collection tanpa membuka tab.
+- Nama copy: `<nama> (copy)`, lalu `<nama> (copy 2)`, dst sampai unik.
+- Base nama dipotong bila perlu agar total tetap ≤ 80 karakter.
+- Semua field disalin: method, URL, params, headers, body, group; `updated_at` diperbarui.
+- Persist atomik; selection pindah ke collection hasil salinan bila terlihat.
+- Status sukses: `Collection disalin: <nama>`.
 
 ---
 
@@ -786,7 +796,7 @@ cargo test
 |---|---|
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename collection; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/status |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay; history overlay; rename collection |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
@@ -815,6 +825,7 @@ cargo test
 | Sidebar search | `/` → `beta` → Enter → hanya Beta; Esc → semua group kembali |
 | Group manage | `r` rename → semua collection pindah nama; `d` pada group kosong → konfirmasi hapus |
 | Rename collection | `r` pada collection → nama baru → tab terbuka ikut berubah; nama duplikat ditolak |
+| Duplicate collection | `c` → `<nama> (copy)` tampil dan tersimpan; `c` lagi menghasilkan suffix berikutnya |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
 | History | Kirim request → `H` → status/URL tampil → Enter → tab `History`; restart → entry tetap; `d` menghapus |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
@@ -864,6 +875,6 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] `v` menampilkan response headers; `/` + `n/N` mencari body.
 - [ ] Tab dirty bertanda `*`; tutup/keluar meminta konfirmasi; `D` menduplikasi tab.
 - [ ] `/` memfilter sidebar berdasarkan nama/URL/method/group; `Esc` menghapus filter.
-- [ ] `r` me-rename group beserta semua collection-nya atau collection terpilih; `d` menghapus group kosong setelah konfirmasi.
+- [ ] `r` me-rename group beserta semua collection-nya atau collection terpilih; `c` menduplikasi collection dengan nama unik; `d` menghapus group kosong setelah konfirmasi.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
