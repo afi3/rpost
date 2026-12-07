@@ -102,6 +102,7 @@ pub struct RequestPane {
     pub current_name: Option<String>,
     pub draft_title: Option<String>,
     pub group: String,
+    pub dirty: bool,
     pub param_state: TableState,
     pub header_state: TableState,
     pub param_col: Col,
@@ -134,6 +135,7 @@ impl RequestPane {
             current_name: None,
             draft_title: None,
             group: DEFAULT_GROUP.to_string(),
+            dirty: false,
             param_state: TableState::default(),
             header_state: TableState::default(),
             param_col: Col::Key,
@@ -184,6 +186,7 @@ impl RequestPane {
         self.response_scroll = 0;
         self.response_hscroll = 0;
         self.body_scroll = 0;
+        self.dirty = false;
     }
 
     pub fn title(&self) -> &str {
@@ -195,6 +198,22 @@ impl RequestPane {
 
     pub fn body_text(&self) -> String {
         self.body.lines().join("\n")
+    }
+
+    fn duplicate(&self, id: u64) -> Self {
+        let mut pane = Self::blank(id);
+        pane.method = self.method;
+        pane.url = Input::new(self.url.value().to_string());
+        pane.params = self.params.clone();
+        pane.headers = self.headers.clone();
+        pane.body = textarea_from_text(&self.body_text());
+        pane.section = self.section;
+        pane.group = self.group.clone();
+        pane.draft_title = Some(format!("{} (copy)", self.title()));
+        pane.dirty = true;
+        *pane.param_state.selected_mut() = (!pane.params.is_empty()).then_some(0);
+        *pane.header_state.selected_mut() = (!pane.headers.is_empty()).then_some(0);
+        pane
     }
 
     fn to_collection(&self, name: String, group: String) -> Collection {
@@ -288,6 +307,7 @@ impl RequestPane {
             *state.selected_mut() = Some(index);
         }
         self.set_col(section, Col::Key);
+        self.dirty = true;
     }
 
     fn delete_row(&mut self, section: RequestSection) {
@@ -314,6 +334,7 @@ impl RequestPane {
                 Some(index.min(new_len - 1))
             };
         }
+        self.dirty = true;
     }
 
     fn toggle_row(&mut self, section: RequestSection) {
@@ -381,6 +402,12 @@ impl RequestPane {
 
     fn commit_edit(&mut self, target: EditTarget) {
         let value = self.cell_editor.value().to_string();
+        if matches!(
+            target,
+            EditTarget::ParamCell { .. } | EditTarget::HeaderCell { .. }
+        ) {
+            self.dirty = true;
+        }
         match target {
             EditTarget::ParamCell { row, col } => {
                 if let Some(item) = self.params.get_mut(row) {
@@ -403,6 +430,12 @@ impl RequestPane {
     }
 
     fn apply_text_input(&mut self, event: &Event, target: EditTarget, key: &KeyEvent) {
+        if matches!(
+            key.code,
+            KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
+        ) {
+            self.dirty = true;
+        }
         match target {
             EditTarget::Url => {
                 self.url.handle_event(event);
@@ -893,12 +926,17 @@ impl App {
             KeyCode::Char('s') if ctrl => self.send(client, tx),
             KeyCode::Char('s') => self.open_save(),
             KeyCode::Char('q') => {
-                self.quit = true;
-                self.abort_all();
+                if self.tabs.iter().any(|pane| pane.dirty) {
+                    self.confirm = Some(ConfirmKind::Quit);
+                } else {
+                    self.quit = true;
+                    self.abort_all();
+                }
             }
             KeyCode::Char('n') if !ctrl => self.new_tab(),
-            KeyCode::Char('x') if !ctrl => self.close_tab(),
-            KeyCode::Char('w') if ctrl => self.close_tab(),
+            KeyCode::Char('x') if !ctrl => self.request_close_tab(),
+            KeyCode::Char('w') if ctrl => self.request_close_tab(),
+            KeyCode::Char('D') if !ctrl => self.duplicate_tab(),
             KeyCode::Char('I') if !ctrl => self.open_import(),
             KeyCode::Char('E') if !ctrl => self.open_export(),
             KeyCode::Char('y') if !ctrl => self.copy_current(),
@@ -945,6 +983,7 @@ impl App {
                 KeyCode::Left | KeyCode::Right | KeyCode::Char('m') => {
                     let method = self.pane().method.next();
                     self.pane_mut().method = method;
+                    self.pane_mut().dirty = true;
                 }
                 _ => {}
             },
@@ -955,6 +994,7 @@ impl App {
                 KeyCode::Char('m') => {
                     let method = self.pane().method.next();
                     self.pane_mut().method = method;
+                    self.pane_mut().dirty = true;
                 }
                 _ => {}
             },
@@ -1080,6 +1120,7 @@ impl App {
             }
             KeyCode::Enter if target == EditTarget::Body => {
                 self.pane_mut().body.input(TextInput::from(*key));
+                self.pane_mut().dirty = true;
             }
             KeyCode::Enter => {
                 self.pane_mut().commit_edit(target);
@@ -1222,12 +1263,17 @@ impl App {
         };
         let pane = self.pane_mut();
         match target {
-            EditTarget::Url => insert_paste(&mut pane.url, text),
+            EditTarget::Url => {
+                insert_paste(&mut pane.url, text);
+                pane.dirty = true;
+            }
             EditTarget::ParamCell { .. } | EditTarget::HeaderCell { .. } => {
                 insert_paste(&mut pane.cell_editor, text);
+                pane.dirty = true;
             }
             EditTarget::Body => {
                 pane.body.insert_str(text);
+                pane.dirty = true;
             }
         }
     }
@@ -1754,7 +1800,11 @@ impl App {
 
     fn open_save(&mut self) {
         let pane = self.pane();
-        let name = pane.current_name.clone().unwrap_or_default();
+        let name = pane
+            .current_name
+            .clone()
+            .or_else(|| pane.draft_title.clone())
+            .unwrap_or_default();
         let group = if pane.current_name.is_none() {
             self.group_filter
                 .clone()
@@ -1818,6 +1868,7 @@ impl App {
         let pane = self.pane_mut();
         pane.current_name = Some(name.clone());
         pane.group = group;
+        pane.dirty = false;
         self.persist(Some(format!("Tersimpan: {name}")));
         self.select_collection_by_name(&name);
     }
@@ -1842,6 +1893,7 @@ impl App {
         let pane = self.pane_mut();
         pane.current_name = Some(name.clone());
         pane.group = group;
+        pane.dirty = false;
         self.persist(Some(format!("Tersimpan: {name}")));
         self.select_collection_by_name(&name);
     }
@@ -1850,6 +1902,15 @@ impl App {
         match kind {
             ConfirmKind::DeleteCollection(index) => self.delete_collection(index),
             ConfirmKind::OverwriteCollection(_) => self.overwrite_confirmed(),
+            ConfirmKind::ClosePane(id) => {
+                self.confirm = None;
+                self.close_pane(id);
+            }
+            ConfirmKind::Quit => {
+                self.confirm = None;
+                self.quit = true;
+                self.abort_all();
+            }
         }
     }
 
@@ -1866,6 +1927,7 @@ impl App {
         for pane in &mut self.tabs {
             if pane.current_name.as_deref() == Some(removed.name.as_str()) {
                 pane.current_name = None;
+                pane.dirty = true;
             }
         }
         self.persist(Some(format!("Dihapus: {}", removed.name)));
@@ -1978,6 +2040,17 @@ impl App {
         }
     }
 
+    fn duplicate_tab(&mut self) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let duplicate = self.pane().duplicate(id);
+        let insert_at = self.active_tab + 1;
+        self.tabs.insert(insert_at, duplicate);
+        self.active_tab = insert_at;
+        self.focus = Focus::Url;
+        self.status = Some(StatusMessage::info("Tab diduplikasi"));
+    }
+
     pub fn new_tab(&mut self) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
@@ -1987,18 +2060,30 @@ impl App {
         self.status = Some(StatusMessage::info("Tab baru"));
     }
 
-    fn close_tab(&mut self) {
-        let pane = &mut self.tabs[self.active_tab];
-        if let Some(handle) = pane.abort_handle.take() {
+    fn request_close_tab(&mut self) {
+        let pane = self.pane();
+        if pane.dirty {
+            self.confirm = Some(ConfirmKind::ClosePane(pane.id));
+        } else {
+            self.close_pane(pane.id);
+        }
+    }
+
+    fn close_pane(&mut self, id: u64) {
+        let Some(index) = self.tabs.iter().position(|pane| pane.id == id) else {
+            return;
+        };
+        if let Some(handle) = self.tabs[index].abort_handle.take() {
             handle.abort();
         }
-        self.tabs.remove(self.active_tab);
+        self.tabs.remove(index);
 
         if self.tabs.is_empty() {
-            self.tabs.push(RequestPane::blank(0));
-            self.next_tab_id = 1;
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            self.tabs.push(RequestPane::blank(id));
         }
-        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        self.active_tab = index.min(self.tabs.len() - 1);
     }
 
     fn switch_tab(&mut self, delta: isize) {
@@ -2027,6 +2112,7 @@ impl App {
         pane.headers = request.headers;
         pane.body = textarea_from_text(&request.body);
         pane.draft_title = Some("Imported".to_string());
+        pane.dirty = true;
         pane.group = self
             .group_filter
             .clone()
@@ -2100,7 +2186,9 @@ GLOBAL
   Ctrl+S / F5      Kirim request
   s                Simpan collection
   n                Tab request baru
-  x / Ctrl+W       Tutup tab aktif
+  D                Duplikasi tab aktif
+  x / Ctrl+W       Tutup tab aktif (konfirmasi jika dirty)
+  q                Keluar (konfirmasi jika ada tab dirty)
   Ctrl+Left/Right  Pindah tab request
   E                Preview export curl
   I                Import curl
@@ -2315,9 +2403,9 @@ mod tests {
         assert_eq!(app.tabs.len(), 1);
         app.new_tab();
         assert_eq!(app.tabs.len(), 2);
-        app.close_tab();
+        app.request_close_tab();
         assert_eq!(app.tabs.len(), 1);
-        app.close_tab();
+        app.request_close_tab();
         assert_eq!(app.tabs.len(), 1);
         assert!(app.pane().current_name.is_none());
     }
@@ -2339,6 +2427,7 @@ mod tests {
         assert_eq!(app.pane().current_name.as_deref(), Some("Grouped"));
         assert_eq!(app.pane().group, "Demo");
         assert!(path.exists());
+        assert!(!app.pane().dirty);
 
         let loaded = crate::storage::load(&path);
         assert_eq!(loaded.collections.len(), 1);
@@ -2560,6 +2649,58 @@ mod tests {
         assert_eq!(app.help_scroll, max);
         app.scroll_help(-10_000);
         assert_eq!(app.help_scroll, 0);
+    }
+
+    #[test]
+    fn edits_mark_pane_dirty() {
+        let mut app = app();
+        assert!(!app.pane().dirty);
+        app.pane_mut().add_row(RequestSection::Params);
+        assert!(app.pane().dirty);
+    }
+
+    #[test]
+    fn duplicate_tab_copies_builder_but_not_identity() {
+        let mut app = app();
+        app.pane_mut().method = Method::Post;
+        app.pane_mut().url = Input::new("https://example.com".to_string());
+        app.pane_mut().body = textarea_from_text("{\n  \"a\": 1\n}");
+        app.pane_mut().current_name = Some("One".to_string());
+        app.pane_mut().dirty = false;
+
+        app.duplicate_tab();
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.pane().method, Method::Post);
+        assert_eq!(app.pane().url.value(), "https://example.com");
+        assert_eq!(app.pane().body_text(), "{\n  \"a\": 1\n}");
+        assert!(app.pane().current_name.is_none());
+        assert!(app.pane().dirty);
+        assert!(app.pane().title().contains("copy"));
+    }
+
+    #[test]
+    fn dirty_tab_requires_close_confirmation() {
+        let mut app = app();
+        app.pane_mut().dirty = true;
+        let id = app.pane().id;
+        app.request_close_tab();
+        assert_eq!(app.confirm, Some(ConfirmKind::ClosePane(id)));
+        assert_eq!(app.tabs.len(), 1);
+
+        app.apply_confirm(ConfirmKind::ClosePane(id));
+        assert!(app.confirm.is_none());
+        assert_eq!(app.tabs.len(), 1);
+        assert_ne!(app.pane().id, id);
+        assert!(!app.pane().dirty);
+    }
+
+    #[test]
+    fn clean_tab_closes_immediately() {
+        let mut app = app();
+        app.new_tab();
+        app.request_close_tab();
+        assert!(app.confirm.is_none());
+        assert_eq!(app.tabs.len(), 1);
     }
 
     #[test]

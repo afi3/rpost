@@ -193,6 +193,8 @@ pub enum PaneMode {
 pub enum ConfirmKind {
     DeleteCollection(usize),
     OverwriteCollection(String),
+    ClosePane(u64),
+    Quit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

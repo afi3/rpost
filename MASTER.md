@@ -23,6 +23,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Import perintah `curl` satu baris ke tab baru.
 - Navigasi keyboard penuh, ditambah klik dan scroll mouse pada elemen utama.
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
+- Penanda tab dirty, konfirmasi tutup/keluar, dan duplikasi tab.
 - Copy URL/body/response via OSC52 dan overlay bantuan `?`.
 
 ### 1.2 Non-goals (jangan diimplementasikan)
@@ -167,8 +168,11 @@ struct RequestPane {
     response_view: ResponseView,
     search: Option<ResponseSearch>,
     search_input: Option<Input>,
+    dirty: bool,
 }
 ```
+
+`ConfirmKind` mencakup hapus collection, timpa collection, tutup pane, dan keluar.
 
 ### 4.3 State `App`
 
@@ -342,7 +346,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
   - Group row: `▾ Group (n)` jika terbuka, `▸ Group (n)` jika tertutup. Group tanpa collection tetap tampil dengan `(0)` dan warna redup.
   - Collection row: indentasi dua spasi, lalu `METHOD name — url`; URL dipotong sesuai lebar.
 - Group filter: `[` / `]` saat fokus Sidebar. Urutan: `All`, lalu semua group terurut, termasuk group kosong.
-- Request tab bar: satu tab per `RequestPane`; judul = `current_name` / `draft_title` / `New request`; spinner di depan jika tab sedang loading.
+- Request tab bar: satu tab per `RequestPane`; judul = `current_name` / `draft_title` / `New request`; prefix `* ` jika dirty; spinner di depan jika tab sedang loading.
 - Method dan URL adalah dua block ber-border terpisah, masing-masing berjudul `Method` dan `URL`.
 - URL kosong dan tidak diedit menampilkan placeholder `https://api.example.com/...`.
 - Bagian request: `Params | Headers | Body`.
@@ -393,7 +397,9 @@ Warna:
 | `s` | Buka dialog simpan |
 | `q` | Keluar |
 | `n` | Tab request baru (blank) |
-| `x` atau `Ctrl+W` | Tutup tab aktif; jika habis, buat tab blank |
+| `D` | Duplikasi tab aktif sebagai request baru yang dirty |
+| `x` atau `Ctrl+W` | Tutup tab aktif; jika dirty, konfirmasi dulu; jika habis, buat tab blank |
+| `q` | Keluar; jika ada tab dirty, konfirmasi dulu |
 | `I` | Buka dialog import curl |
 | `E` | Buka preview export curl |
 | `y` | Copy URL/body/response sesuai fokus (OSC52) |
@@ -528,7 +534,17 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - `Esc` atau `?` menutup.
 - Overlay bersifat read-only dan tidak mengubah state request.
 
-### 7.12 Group & hapus
+### 7.12 Tab safety & duplikasi
+
+- Tab dirty ditandai `* ` pada judul.
+- Edit builder (URL, method, params, headers, body, toggle, paste) menandai dirty.
+- Simpan koleksi atau muat koleksi membersihkan dirty.
+- `D` menduplikasi builder tab aktif sebagai tab baru: `current_name` kosong, title `... (copy)`, dirty.
+- `x`/`Ctrl+W` menutup tab; jika dirty muncul konfirmasi `Tutup tab`.
+- `q` keluar; jika ada tab dirty muncul konfirmasi `Keluar`. `Ctrl+C` tetap keluar paksa.
+- Menutup tab terakhir membuat tab blank dengan id baru (menghindari tabrakan hasil HTTP lama).
+
+### 7.13 Group & hapus
 
 - Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
 - `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
@@ -675,7 +691,7 @@ cargo test
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab |
 | `curl` | Import: `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay |
-| `app` | Copy target URL/body/response/headers; header view; search match/navigation; scroll help; export dialog |
+| `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
 ### 10.3 Smoke test PTY
 
@@ -697,6 +713,7 @@ cargo test
 | Copy | Fokus URL/body/response → `y` → OSC52 berisi teks yang benar |
 | Headers | `v` → tampil header response; `y` copy seluruh header |
 | Search | `/` → ketik → Enter → `n/N`; status `1/N` |
+| Tab safety | Edit → judul `*`; `x`/`q` meminta konfirmasi; `D` menduplikasi tab |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
@@ -739,5 +756,6 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.
 - [ ] `y` menyalin URL/body/response/headers sesuai fokus.
 - [ ] `v` menampilkan response headers; `/` + `n/N` mencari body.
+- [ ] Tab dirty bertanda `*`; tutup/keluar meminta konfirmasi; `D` menduplikasi tab.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.

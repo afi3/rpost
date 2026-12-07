@@ -197,11 +197,15 @@ fn draw_pane_tabs(
     let labels: Vec<String> = panes
         .iter()
         .map(|pane| {
-            let name = pane.title();
+            let name = if pane.dirty {
+                format!("* {}", pane.title())
+            } else {
+                pane.title().to_string()
+            };
             if matches!(pane.mode, PaneMode::Loading) {
                 format!("{} {name}", spinner(tick))
             } else {
-                name.to_string()
+                name
             }
         })
         .collect();
@@ -913,6 +917,21 @@ fn draw_confirm_popup(frame: &mut Frame, app: &App, area: Rect, kind: &ConfirmKi
             ("Hapus koleksi", format!("Hapus '{name}'?"))
         }
         ConfirmKind::OverwriteCollection(name) => ("Timpa koleksi", format!("Timpa '{name}'?")),
+        ConfirmKind::ClosePane(id) => {
+            let name = app
+                .tabs
+                .iter()
+                .find(|pane| pane.id == *id)
+                .map_or("?", |pane| pane.title());
+            (
+                "Tutup tab",
+                format!("Tutup '{name}'? Perubahan belum disimpan."),
+            )
+        }
+        ConfirmKind::Quit => (
+            "Keluar",
+            "Ada perubahan belum disimpan. Keluar?".to_string(),
+        ),
     };
 
     let width = (area.width * 3 / 5).clamp(24, 50).min(area.width);
@@ -1328,6 +1347,20 @@ mod tests {
 
         let text = render_text(&mut app, 120, 34);
         assert!(text.contains("Cari:"));
+    }
+
+    #[test]
+    fn renders_dirty_tab_marker() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.pane_mut().dirty = true;
+        app.pane_mut().draft_title = Some("Edited".to_string());
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("* Edited"));
     }
 
     #[test]
