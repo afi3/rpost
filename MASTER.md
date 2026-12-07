@@ -375,7 +375,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
   - Pindah group: daftar group + `+ Group baru…`, atau input group baru.
   - Rename group/collection: input nama baru.
   - Riwayat: daftar request, status, durasi, URL; hint buka/hapus/scroll.
-  - Konfirmasi: hapus/timpa, `y`/`n`.
+  - Konfirmasi: hapus collection/group, timpa collection, hapus semua riwayat, tutup tab, keluar.
 
 Warna:
 
@@ -592,7 +592,7 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Maksimal 100 entri; entri tertua dibuang.
 - `H` membuka overlay; entri terbaru terpilih. `j/k`, `PgUp`/`PgDn`, `g`/`G` memilih.
 - `Enter` membuka entry sebagai tab baru bertitel `History`, bertanda tidak dirty, fokus URL; response tidak ikut dipulihkan.
-- `d` menghapus entry terpilih; `Esc`/`H` menutup overlay.
+- `d` menghapus entry terpilih; `D` meminta konfirmasi untuk menghapus semua riwayat; `Esc`/`H` menutup overlay.
 - Daftar disimpan langsung dan atomik ke `history.json` setiap kali request dicatat, selesai, di-abort, atau dihapus. Gagal simpan → banner error.
 - Status belum selesai tampil `—`; request error tampil `ERR`.
 
@@ -800,9 +800,9 @@ cargo test
 |---|---|
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; reorder tab; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/status |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; reorder tab; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
-| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay; history overlay; rename collection |
+| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay; history overlay; clear-history confirm; rename collection |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
 ### 10.3 Smoke test PTY
@@ -833,7 +833,7 @@ cargo test
 | Reorder tab | Dua tab → `Ctrl+Shift+Left/Right` → urutan tab berubah dan tersimpan di session |
 | Format body | Body minified → `Ctrl+F` → pretty JSON dan status `Body JSON diformat`; JSON invalid tidak berubah |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
-| History | Kirim request → `H` → status/URL tampil → Enter → tab `History`; restart → entry tetap; `d` menghapus |
+| History | Kirim request → `H` → status/URL tampil → Enter → tab `History`; restart → entry tetap; `d` menghapus; `D` + `y` menghapus semua |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
@@ -873,7 +873,7 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] Timeout 30 detik, response non-JSON/binary, dan min-size tidak membuat panic.
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
 - [ ] Tab, builder dirty, tab aktif, expanded group, filter group, dan query sidebar dipulihkan setelah restart.
-- [ ] `H` menampilkan riwayat request dengan status/durasi/URL; Enter membuka tab baru; `d` menghapus entry; riwayat bertahan setelah restart.
+- [ ] `H` menampilkan riwayat request dengan status/durasi/URL; Enter membuka tab baru; `d` menghapus entry; `D` menghapus semua setelah konfirmasi; riwayat bertahan setelah restart.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
 - [ ] Klik URL/tab request/tab section/baris tabel/group sidebar dan wheel response bekerja.
 - [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.

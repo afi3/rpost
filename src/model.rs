@@ -201,6 +201,7 @@ pub enum ConfirmKind {
     DeleteCollection(usize),
     OverwriteCollection(String),
     DeleteGroup(String),
+    ClearHistory,
     ClosePane(u64),
     Quit,
 }

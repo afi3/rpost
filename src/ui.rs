@@ -876,7 +876,7 @@ fn draw_history_popup(frame: &mut Frame, app: &mut App, area: Rect) {
         .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan));
     frame.render_stateful_widget(list, list_area, &mut app.history_state);
     frame.render_widget(
-        Paragraph::new("Enter buka · d hapus · j/k pilih · Esc/H tutup")
+        Paragraph::new("Enter buka · d hapus · D hapus semua · Esc/H tutup")
             .style(Style::default().fg(Color::DarkGray)),
         hint_area,
     );
@@ -1048,6 +1048,7 @@ fn draw_confirm_popup(frame: &mut Frame, app: &App, area: Rect, kind: &ConfirmKi
                 format!("Tutup '{name}'? Perubahan belum disimpan."),
             )
         }
+        ConfirmKind::ClearHistory => ("Hapus riwayat", "Hapus semua riwayat request?".to_string()),
         ConfirmKind::Quit => (
             "Keluar",
             "Ada perubahan belum disimpan. Keluar?".to_string(),
@@ -1131,7 +1132,7 @@ fn hints(app: &App) -> String {
         return "j/k scroll · Esc/? tutup".to_string();
     }
     if app.history_open {
-        return "Enter buka · d hapus · j/k pilih · Esc/H tutup".to_string();
+        return "Enter buka · d hapus · D hapus semua · Esc/H tutup".to_string();
     }
     if app.save_dialog.is_some() {
         return "Tab ganti field · Enter simpan · Esc batal".to_string();
@@ -1564,6 +1565,21 @@ mod tests {
         assert!(text.contains("Help · Keybindings"));
         assert!(text.contains("GLOBAL"));
         assert!(text.contains("Ctrl+S"));
+    }
+
+    #[test]
+    fn renders_clear_history_confirmation() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.confirm = Some(crate::model::ConfirmKind::ClearHistory);
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Hapus riwayat"));
+        assert!(text.contains("Hapus semua riwayat request?"));
     }
 
     #[test]

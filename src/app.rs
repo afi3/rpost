@@ -801,6 +801,7 @@ impl App {
                 }
             }
             KeyCode::Char('d') => self.delete_history_entry(),
+            KeyCode::Char('D') => self.request_clear_history(),
             _ => {}
         }
     }
@@ -855,6 +856,23 @@ impl App {
                 .select(Some(index.min(self.history.len() - 1)));
         }
         self.persist_history();
+    }
+
+    fn request_clear_history(&mut self) {
+        if self.history.is_empty() {
+            self.status = Some(StatusMessage::info("Riwayat kosong"));
+            return;
+        }
+        self.history_open = false;
+        self.confirm = Some(ConfirmKind::ClearHistory);
+    }
+
+    fn clear_history(&mut self) {
+        self.history.clear();
+        self.history_state.select(None);
+        self.history_open = false;
+        self.persist_history();
+        self.status = Some(StatusMessage::success("Riwayat dihapus"));
     }
 
     pub fn pane(&self) -> &RequestPane {
@@ -2569,6 +2587,10 @@ impl App {
                 self.delete_group(&name);
                 self.confirm = None;
             }
+            ConfirmKind::ClearHistory => {
+                self.confirm = None;
+                self.clear_history();
+            }
             ConfirmKind::ClosePane(id) => {
                 self.confirm = None;
                 self.close_pane(id);
@@ -3482,6 +3504,44 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn clear_history_requires_confirmation_and_persists() {
+        let path = temp_path("clear-history");
+        let mut app = App::restore(
+            path.clone(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            vec![history_entry(1), history_entry(2)],
+        );
+        app.open_history();
+        app.request_clear_history();
+
+        assert!(!app.history_open);
+        assert!(matches!(app.confirm, Some(ConfirmKind::ClearHistory)));
+        assert_eq!(app.history.len(), 2);
+
+        app.apply_confirm(ConfirmKind::ClearHistory);
+        assert!(app.history.is_empty());
+        assert!(app.history_state.selected().is_none());
+        assert!(app.confirm.is_none());
+        assert_eq!(app.status.as_ref().unwrap().text, "Riwayat dihapus");
+        let loaded = storage::load_history(&storage::history_path(&path));
+        assert!(loaded.entries.is_empty());
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn clear_empty_history_is_a_noop() {
+        let mut app = app();
+        app.open_history();
+        app.request_clear_history();
+        assert!(app.confirm.is_none());
+        assert_eq!(app.status.as_ref().unwrap().text, "Riwayat kosong");
     }
 
     #[test]
