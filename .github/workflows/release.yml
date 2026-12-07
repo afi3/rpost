@@ -23,10 +23,11 @@ jobs:
         run: cargo build --release
       - name: Package
         run: |
-          mkdir -p dist
-          cp target/release/rp dist/rp
-          cp LICENSE dist/LICENSE
-          tar -czf "rpost-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C dist rp LICENSE
+          mkdir -p pkg
+          cat target/release/rp > pkg/rp
+          chmod 0755 pkg/rp
+          cp LICENSE pkg/LICENSE
+          tar -czf "rpost-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C pkg rp LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
@@ -49,13 +50,15 @@ jobs:
         run: cargo build --release --target x86_64-apple-darwin
       - name: Package universal binary
         run: |
-          mkdir -p dist
+          mkdir -p dist pkg
           lipo -create \
             target/aarch64-apple-darwin/release/rp \
             target/x86_64-apple-darwin/release/rp \
             -output dist/rp
-          cp LICENSE dist/LICENSE
-          tar -czf "rpost-${GITHUB_REF_NAME}-universal-apple-darwin.tar.gz" -C dist rp LICENSE
+          cat dist/rp > pkg/rp
+          chmod 0755 pkg/rp
+          cp LICENSE pkg/LICENSE
+          tar -czf "rpost-${GITHUB_REF_NAME}-universal-apple-darwin.tar.gz" -C pkg rp LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: macos-universal
