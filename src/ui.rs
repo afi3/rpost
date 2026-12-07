@@ -1158,14 +1158,14 @@ fn hints(app: &App) -> String {
 
     match app.pane().mode {
         PaneMode::Editing(EditTarget::Body) => {
-            "Esc simpan · Enter baris baru · Ctrl+S kirim".to_string()
+            "Esc simpan · Enter baris baru · Ctrl+F format · Ctrl+S kirim".to_string()
         }
         PaneMode::Editing(_) => "Esc simpan · Tab berikutnya · Ctrl+S kirim".to_string(),
         PaneMode::Loading => "Esc batalkan".to_string(),
         PaneMode::Normal => {
             let base = match app.focus {
                 Focus::Sidebar => {
-                    "Enter buka/lipat · / cari · r rename · g pindah · d hapus".to_string()
+                    "Enter buka · / cari · r rename · c salin · g pindah · d hapus".to_string()
                 }
                 Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
                 Focus::Url => "i edit · m method · y copy · E export · Ctrl+S kirim".to_string(),
@@ -1174,7 +1174,9 @@ fn hints(app: &App) -> String {
                     RequestSection::Params | RequestSection::Headers => {
                         "a tambah · d hapus · Space aktif · i edit".to_string()
                     }
-                    RequestSection::Body => "i edit · y copy · j/k scroll".to_string(),
+                    RequestSection::Body => {
+                        "i edit · Ctrl+F format · y copy · j/k scroll".to_string()
+                    }
                 },
                 Focus::Response => "j/k · w wrap · v headers · / cari · n/N · y copy".to_string(),
             };

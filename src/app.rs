@@ -1379,6 +1379,9 @@ impl App {
                 KeyCode::Char('i') | KeyCode::Enter => {
                     self.pane_mut().mode = PaneMode::Editing(EditTarget::Body);
                 }
+                KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.format_body();
+                }
                 KeyCode::Char('j') | KeyCode::Down => self.pane_mut().scroll_body(1),
                 KeyCode::Char('k') | KeyCode::Up => self.pane_mut().scroll_body(-1),
                 KeyCode::PageDown => {
@@ -1452,6 +1455,35 @@ impl App {
         }
     }
 
+    fn format_body(&mut self) {
+        let text = self.pane().body_text();
+        if text.trim().is_empty() {
+            self.status = Some(StatusMessage::error("Body kosong"));
+            return;
+        }
+        let value = match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(value) => value,
+            Err(err) => {
+                self.status = Some(StatusMessage::error(format!(
+                    "JSON body tidak valid: {err}"
+                )));
+                return;
+            }
+        };
+        let pretty = match serde_json::to_string_pretty(&value) {
+            Ok(pretty) => pretty,
+            Err(err) => {
+                self.status = Some(StatusMessage::error(format!("Gagal format JSON: {err}")));
+                return;
+            }
+        };
+        let pane = self.pane_mut();
+        pane.body = textarea_from_text(&pretty);
+        pane.body_scroll = 0;
+        pane.dirty = true;
+        self.status = Some(StatusMessage::success("Body JSON diformat"));
+    }
+
     fn handle_editing(
         &mut self,
         event: &Event,
@@ -1464,6 +1496,10 @@ impl App {
             self.pane_mut().commit_edit(target);
             self.pane_mut().mode = PaneMode::Normal;
             self.send(client, tx);
+            return;
+        }
+        if target == EditTarget::Body && is_ctrl(key, 'f') {
+            self.format_body();
             return;
         }
 
@@ -2874,13 +2910,15 @@ SIDEBAR
   Left/Right, h/l  Lipat/buka group
   /                Cari collection (nama/URL/method/group)
   Esc              Hapus filter pencarian
-  r                Rename group
+  r                Rename collection/group
+  c                Salin collection
   g                Pindah collection ke group
   d                Hapus collection/group kosong
   [ / ]            Filter group
 
 REQUEST
   i / Enter        Edit URL / sel / body
+  Ctrl+F           Format JSON body (saat fokus Body)
   m                Ganti method
   Left/Right       Pilih Params/Headers/Body
   a / d / Space    Tambah / hapus / toggle baris
@@ -3423,6 +3461,43 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn formats_valid_json_body_and_marks_dirty() {
+        let mut app = app();
+        app.pane_mut().body = textarea_from_text(r#"{"b":2,"a":[1,true]}"#);
+        app.pane_mut().mode = PaneMode::Editing(EditTarget::Body);
+        app.format_body();
+
+        assert_eq!(
+            app.pane().body_text(),
+            "{\n  \"a\": [\n    1,\n    true\n  ],\n  \"b\": 2\n}"
+        );
+        assert!(app.pane().dirty);
+        assert_eq!(app.pane().mode, PaneMode::Editing(EditTarget::Body));
+        assert_eq!(app.status.as_ref().unwrap().text, "Body JSON diformat");
+    }
+
+    #[test]
+    fn format_body_rejects_invalid_or_empty_json_without_changes() {
+        let mut app = app();
+        app.pane_mut().body = textarea_from_text("{invalid");
+        app.format_body();
+        assert_eq!(app.pane().body_text(), "{invalid");
+        assert!(!app.pane().dirty);
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("JSON body tidak valid")
+        );
+
+        app.pane_mut().body = textarea_from_text("  ");
+        app.format_body();
+        assert_eq!(app.pane().body_text(), "  ");
+        assert_eq!(app.status.as_ref().unwrap().text, "Body kosong");
     }
 
     #[test]

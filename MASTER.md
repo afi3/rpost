@@ -16,7 +16,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Beberapa request tab terbuka sekaligus; tiap tab punya builder, response, dan status loading sendiri.
 - Koleksi tersimpan dalam **group**; sidebar berbentuk pohon group → collection, bisa difilter per group dan dicari.
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
-- Request builder: URL, query params, headers, raw JSON body.
+- Request builder: URL, query params, headers, raw JSON body; format JSON body dengan `Ctrl+F`.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
 - Koleksi: simpan, muat, timpa, hapus, rename, duplikasi, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
 - Group kosong tetap ditampilkan dan disimpan.
@@ -257,6 +257,7 @@ Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil
   - Gagal → blokir kirim, tampilkan `JSON body tidak valid: <error>`.
 - Jika user menetapkan `Content-Type` non-JSON, body dikirim mentah tanpa validasi.
 - Body kosong selalu valid.
+- `Ctrl+F` saat fokus/edit Body mem-parse JSON dan mengganti isi dengan pretty-print 2 spasi; body valid ditandai dirty. JSON invalid/kosong → banner error, isi tidak berubah.
 
 ### 5.4 Eksekusi
 
@@ -447,6 +448,7 @@ Warna:
 | Params/Headers | `d` | Hapus baris |
 | Params/Headers | `Space` | Toggle enabled |
 | Body | `i`/`Enter` | Mulai edit body |
+| Body | `Ctrl+F` | Format JSON body |
 | Body (tidak edit) | `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Scroll preview |
 | Response | `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Scroll vertikal |
 | Response | `h`/`l` | Scroll horizontal (wrap off) |
@@ -467,6 +469,7 @@ Warna:
 | URL | `Tab` / `Shift+Tab` | Commit, fokus Sections / Method |
 | Sel tabel | `Tab` / `Shift+Tab` | Commit, kolom berikutnya/sebelumnya; dari `Value` baris terakhir → `Normal` |
 | Body | Semua kunci teks, `Enter` | Diedit oleh `TextArea`; `Enter` = baris baru |
+| Body | `Ctrl+F` | Format JSON body tanpa keluar mode edit |
 | Body | `Esc` | Commit, kembali `Normal` |
 | Body | `Tab` | Commit, fokus Sections |
 | Semua | `Ctrl+S` / `F5` | Commit lalu kirim |
@@ -796,7 +799,7 @@ cargo test
 |---|---|
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/status |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay; history overlay; rename collection |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
@@ -826,6 +829,7 @@ cargo test
 | Group manage | `r` rename → semua collection pindah nama; `d` pada group kosong → konfirmasi hapus |
 | Rename collection | `r` pada collection → nama baru → tab terbuka ikut berubah; nama duplikat ditolak |
 | Duplicate collection | `c` → `<nama> (copy)` tampil dan tersimpan; `c` lagi menghasilkan suffix berikutnya |
+| Format body | Body minified → `Ctrl+F` → pretty JSON dan status `Body JSON diformat`; JSON invalid tidak berubah |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
 | History | Kirim request → `H` → status/URL tampil → Enter → tab `History`; restart → entry tetap; `d` menghapus |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
@@ -876,5 +880,6 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] Tab dirty bertanda `*`; tutup/keluar meminta konfirmasi; `D` menduplikasi tab.
 - [ ] `/` memfilter sidebar berdasarkan nama/URL/method/group; `Esc` menghapus filter.
 - [ ] `r` me-rename group beserta semua collection-nya atau collection terpilih; `c` menduplikasi collection dengan nama unik; `d` menghapus group kosong setelah konfirmasi.
+- [ ] `Ctrl+F` memformat JSON body valid dan menolak JSON invalid/kosong tanpa mengubah isi.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
