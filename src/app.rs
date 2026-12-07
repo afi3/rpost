@@ -79,6 +79,12 @@ pub struct RenameGroupDialog {
     pub input: Input,
 }
 
+pub struct RenameCollectionDialog {
+    pub index: usize,
+    pub old: String,
+    pub input: Input,
+}
+
 pub struct ExportDialog {
     pub command: String,
     pub scroll: u16,
@@ -568,6 +574,7 @@ pub struct App {
     pub history_state: ListState,
     pub history_view_height: u16,
     pub rename_group: Option<RenameGroupDialog>,
+    pub rename_collection: Option<RenameCollectionDialog>,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
@@ -612,6 +619,7 @@ impl App {
             history_state: ListState::default(),
             history_view_height: 1,
             rename_group: None,
+            rename_collection: None,
             store_path,
             pending_save: None,
             next_tab_id: 1,
@@ -864,6 +872,7 @@ impl App {
         self.save_dialog.is_some()
             || self.import_dialog.is_some()
             || self.rename_group.is_some()
+            || self.rename_collection.is_some()
             || self
                 .move_dialog
                 .as_ref()
@@ -917,6 +926,10 @@ impl App {
                 }
                 if self.rename_group.is_some() {
                     self.handle_rename_group(event, key);
+                    return;
+                }
+                if self.rename_collection.is_some() {
+                    self.handle_rename_collection(event, key);
                     return;
                 }
                 if self.sidebar_input.is_some() {
@@ -1028,6 +1041,7 @@ impl App {
             || self.help_open
             || self.history_open
             || self.rename_group.is_some()
+            || self.rename_collection.is_some()
             || self.sidebar_input.is_some()
             || self.pane().search_input.is_some()
         {
@@ -1303,11 +1317,11 @@ impl App {
                     Some(SidebarRow::Group(group)) => self.request_delete_group(&group),
                     None => {}
                 },
-                KeyCode::Char('r') => {
-                    if let Some(SidebarRow::Group(group)) = self.selected_sidebar_row() {
-                        self.open_rename_group(&group);
-                    }
-                }
+                KeyCode::Char('r') => match self.selected_sidebar_row() {
+                    Some(SidebarRow::Group(group)) => self.open_rename_group(&group),
+                    Some(SidebarRow::Collection(index)) => self.open_rename_collection(index),
+                    None => {}
+                },
                 KeyCode::Char('g') => self.open_move_dialog(),
                 KeyCode::Char('/') => self.open_sidebar_search(),
                 KeyCode::Char('[') => self.cycle_group_filter(-1),
@@ -1579,6 +1593,10 @@ impl App {
             insert_paste(&mut dialog.input, text);
             return;
         }
+        if let Some(dialog) = &mut self.rename_collection {
+            insert_paste(&mut dialog.input, text);
+            return;
+        }
         if let Some(dialog) = &mut self.import_dialog {
             dialog.input.insert_str(text);
             return;
@@ -1744,6 +1762,92 @@ impl App {
         self.rename_group = None;
         self.persist(Some(format!("Group diganti: {old} → {new}")));
         self.select_group_row(&new);
+    }
+
+    fn open_rename_collection(&mut self, index: usize) {
+        let Some(collection) = self.collections.get(index) else {
+            return;
+        };
+        self.rename_collection = Some(RenameCollectionDialog {
+            index,
+            old: collection.name.clone(),
+            input: Input::new(collection.name.clone()),
+        });
+    }
+
+    fn handle_rename_collection(&mut self, event: &Event, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.rename_collection = None,
+            KeyCode::Enter => self.finish_rename_collection(),
+            _ => {
+                if let Some(dialog) = &mut self.rename_collection {
+                    dialog.input.handle_event(event);
+                }
+            }
+        }
+    }
+
+    fn finish_rename_collection(&mut self) {
+        let Some(dialog) = self.rename_collection.as_ref() else {
+            return;
+        };
+        let index = dialog.index;
+        let old = dialog.old.clone();
+        let new = dialog.input.value().trim().to_string();
+
+        if new.is_empty() {
+            self.status = Some(StatusMessage::error("Nama collection tidak boleh kosong"));
+            return;
+        }
+        if new.chars().count() > MAX_SAVE_NAME {
+            self.status = Some(StatusMessage::error(format!(
+                "Nama maksimal {MAX_SAVE_NAME} karakter"
+            )));
+            return;
+        }
+        if new == old {
+            self.rename_collection = None;
+            return;
+        }
+        if self
+            .collections
+            .iter()
+            .enumerate()
+            .any(|(other_index, collection)| other_index != index && collection.name == new)
+        {
+            self.status = Some(StatusMessage::error(format!(
+                "Collection '{new}' sudah ada"
+            )));
+            return;
+        }
+        let Some(collection) = self.collections.get_mut(index) else {
+            self.rename_collection = None;
+            return;
+        };
+        collection.name = new.clone();
+        collection.updated_at = now_ms();
+
+        for pane in &mut self.tabs {
+            if pane.current_name.as_deref() == Some(old.as_str()) {
+                pane.current_name = Some(new.clone());
+            }
+        }
+
+        self.rename_collection = None;
+        self.persist(Some(format!("Collection diganti: {old} → {new}")));
+        self.select_collection_visible(index);
+    }
+
+    fn select_collection_visible(&mut self, index: usize) {
+        let rows = self.sidebar_rows();
+        if let Some(position) = rows
+            .iter()
+            .position(|row| row == &SidebarRow::Collection(index))
+        {
+            *self.sidebar_state.selected_mut() = Some(position);
+        } else {
+            self.clamp_sidebar();
+        }
     }
 
     fn request_delete_group(&mut self, group: &str) {
@@ -3276,6 +3380,68 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn rename_collection_updates_open_tab_and_persists() {
+        let path = temp_path("rename-collection");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        app.open_collection(0);
+        app.open_rename_collection(0);
+        if let Some(dialog) = &mut app.rename_collection {
+            dialog.input = Input::new("Gamma".to_string());
+        }
+        app.finish_rename_collection();
+
+        assert_eq!(app.collections[0].name, "Gamma");
+        assert_eq!(app.pane().title(), "Gamma");
+        assert_eq!(app.pane().current_name.as_deref(), Some("Gamma"));
+        assert!(app.rename_collection.is_none());
+
+        let loaded = storage::load(&path);
+        assert_eq!(loaded.collections[0].name, "Gamma");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rename_collection_rejects_duplicate_and_empty_names() {
+        let path = temp_path("rename-collection-invalid");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+
+        app.open_rename_collection(0);
+        if let Some(dialog) = &mut app.rename_collection {
+            dialog.input = Input::new("Beta".to_string());
+        }
+        app.finish_rename_collection();
+        assert!(app.rename_collection.is_some());
+        assert_eq!(app.collections[0].name, "Alpha");
+        assert!(app.status.as_ref().unwrap().text.contains("sudah ada"));
+
+        if let Some(dialog) = &mut app.rename_collection {
+            dialog.input = Input::new("  ".to_string());
+        }
+        app.finish_rename_collection();
+        assert!(app.rename_collection.is_some());
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("tidak boleh kosong")
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

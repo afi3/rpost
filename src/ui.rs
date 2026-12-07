@@ -70,6 +70,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.rename_group.is_some() {
         draw_rename_group_popup(frame, app, area);
     }
+    if app.rename_collection.is_some() {
+        draw_rename_collection_popup(frame, app, area);
+    }
     if app.export_dialog.is_some() {
         draw_export_popup(frame, app, area);
     }
@@ -879,6 +882,21 @@ fn draw_history_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
+fn draw_rename_collection_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let width = (area.width * 3 / 5).clamp(30, 60).min(area.width);
+    let rect = centered_rect(width, 3, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Rename collection");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let Some(dialog) = &app.rename_collection else {
+        return;
+    };
+    draw_input_line(frame, inner, &dialog.input, "Nama: ", true);
+}
+
 fn draw_export_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     let width = (area.width * 9 / 10).clamp(40, 110).min(area.width);
     let height = 18.min(area.height);
@@ -1118,7 +1136,7 @@ fn hints(app: &App) -> String {
     if app.save_dialog.is_some() {
         return "Tab ganti field · Enter simpan · Esc batal".to_string();
     }
-    if app.rename_group.is_some() {
+    if app.rename_group.is_some() || app.rename_collection.is_some() {
         return "Enter rename · Esc batal".to_string();
     }
     if app.import_dialog.is_some() {
@@ -1200,7 +1218,7 @@ fn format_size(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, ExportDialog, MoveDialog, RenameGroupDialog};
+    use crate::app::{App, ExportDialog, MoveDialog, RenameCollectionDialog, RenameGroupDialog};
     use crate::model::{
         Collection, EditTarget, Focus, HistoryEntry, Method, PaneMode, ResponseData, Row,
     };
@@ -1575,6 +1593,25 @@ mod tests {
         assert!(text.contains("200"));
         assert!(text.contains("https://history.example/items"));
         assert!(text.contains("Enter buka"));
+    }
+
+    #[test]
+    fn renders_rename_collection_popup() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.rename_collection = Some(RenameCollectionDialog {
+            index: 0,
+            old: "Alpha".to_string(),
+            input: tui_input::Input::new("Gamma".to_string()),
+        });
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Rename collection"));
+        assert!(text.contains("Nama: Gamma"));
     }
 
     #[test]
