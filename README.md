@@ -113,6 +113,14 @@ Urutan resolusi:
 
 `session.json` dan `history.json` selalu berada di direktori yang sama dengan file collections.
 
+Timeout request dapat diatur:
+
+```sh
+RP_TIMEOUT_SECS=60 rp
+```
+
+Default 30 detik; nilai valid 1–3600 detik. Nilai invalid membuat startup gagal dengan pesan jelas.
+
 Contoh:
 
 ```sh

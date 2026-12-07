@@ -214,7 +214,7 @@ Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil
 
 | Konstanta | Nilai |
 |---|---|
-| `REQUEST_TIMEOUT` | 30 detik (total request) |
+| `DEFAULT_TIMEOUT` | 30 detik (bisa dioverride `RP_TIMEOUT_SECS`, 1–3600) |
 | `MAX_RESPONSE_BYTES` | 10 MiB |
 | `MAX_PRETTY_BYTES` | 1 MiB |
 | `MAX_BINARY_PREVIEW` | 4 KiB |
@@ -266,7 +266,7 @@ Client dibuat sekali saat startup:
 
 ```rust
 Client::builder()
-    .timeout(Duration::from_secs(30))
+    .timeout(request_timeout())
     .redirect(reqwest::redirect::Policy::limited(10))
     .user_agent(concat!("rpost/", env!("CARGO_PKG_VERSION")))
     .build()?
@@ -300,6 +300,7 @@ Dilakukan di task async, bukan di UI thread:
      - Selain itu → teks mentah.
    - Body bukan UTF-8 → `is_binary = true`, hex dump maksimum `MAX_BINARY_PREVIEW` byte.
 6. Error network/timeout/TLS → `status = None`, `error = Some(pesan)`, `duration_ms` tetap diisi.
+7. Timeout memakai `RP_TIMEOUT_SECS` (default 30, rentang 1–3600); pesan timeout menampilkan nilai efektif.
 
 ### 5.6 Import curl
 
@@ -817,7 +818,7 @@ cargo test
 | Modul | Kasus |
 |---|---|
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
-| `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
+| `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing `RP_TIMEOUT_SECS` |
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab; wheel response; help overlay; history overlay; clear-history confirm; rename collection |
@@ -849,7 +850,7 @@ checksums.txt
 | Pohon group | `Enter` di group → child hilang/muncul; group `(0)` tetap tampil |
 | Buka + kirim | Enter di sidebar → `Ctrl+S` → `200` + JSON |
 | Tutup tab | `x` → tab berkurang, minimal satu tab |
-| Abort/timeout | `Esc` → `Dibatalkan`; endpoint menggantung → `Timeout 30 detik` |
+| Abort/timeout | `Esc` → `Dibatalkan`; endpoint menggantung → `Timeout 30 detik`; `RP_TIMEOUT_SECS=1` → `Timeout 1 detik` |
 | Ukuran terminal | 50×15 → pesan minimum |
 | Import multiline | Paste curl httpbin dengan 4 header + body JSON multi-baris → `Ctrl+S` → semua field benar |
 | Export curl | `E` → preview → `Enter` → OSC52 berisi command yang benar; tidak ada file |
@@ -922,7 +923,7 @@ git push origin v0.1.0
 - [ ] `I` mengimpor curl yang didukung dan menolak yang tidak didukung dengan pesan jelas.
 - [ ] Setiap tab punya response/loading sendiri; hasil HTTP kembali ke tab asal (`tab_id`).
 - [ ] `Esc` saat loading meng-abort hanya tab aktif.
-- [ ] Timeout 30 detik, response non-JSON/binary, dan min-size tidak membuat panic.
+- [ ] Timeout default 30 detik dapat dioverride `RP_TIMEOUT_SECS` (1–3600); response non-JSON/binary dan min-size tidak membuat panic.
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
 - [ ] Tab, builder dirty, tab aktif, expanded group, filter group, dan query sidebar dipulihkan setelah restart.
 - [ ] `H` menampilkan riwayat request dengan status/durasi/URL; `/` memfilter riwayat; Enter membuka tab baru; `d` menghapus entry; `D` menghapus semua setelah konfirmasi; riwayat bertahan setelah restart.

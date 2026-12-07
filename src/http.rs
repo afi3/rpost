@@ -1,13 +1,16 @@
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 
 use crate::model::{Method, ResponseData, Row};
 
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_TIMEOUT_SECS: u64 = 3600;
+static REQUEST_TIMEOUT: OnceLock<Duration> = OnceLock::new();
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PRETTY_BYTES: usize = 1024 * 1024;
 const MAX_BINARY_PREVIEW: usize = 4 * 1024;
@@ -37,9 +40,34 @@ struct BodyView {
     is_binary: bool,
 }
 
+pub fn request_timeout() -> Duration {
+    REQUEST_TIMEOUT.get().copied().unwrap_or(DEFAULT_TIMEOUT)
+}
+
+fn parse_timeout(value: Option<&str>) -> Result<Duration> {
+    let Some(value) = value else {
+        return Ok(DEFAULT_TIMEOUT);
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(DEFAULT_TIMEOUT);
+    }
+    let seconds = value.parse::<u64>().map_err(|_| {
+        anyhow!("RP_TIMEOUT_SECS harus berupa angka antara 1 dan {MAX_TIMEOUT_SECS}")
+    })?;
+    if !(1..=MAX_TIMEOUT_SECS).contains(&seconds) {
+        return Err(anyhow!(
+            "RP_TIMEOUT_SECS harus antara 1 dan {MAX_TIMEOUT_SECS}"
+        ));
+    }
+    Ok(Duration::from_secs(seconds))
+}
+
 pub fn build_client() -> Result<Client> {
+    let timeout = parse_timeout(std::env::var("RP_TIMEOUT_SECS").ok().as_deref())?;
+    let _ = REQUEST_TIMEOUT.set(timeout);
     Client::builder()
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(timeout)
         .redirect(reqwest::redirect::Policy::limited(REDIRECT_LIMIT))
         .user_agent(concat!("rpost/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -217,7 +245,7 @@ fn prepare(spec: &RequestSpec) -> Result<PreparedRequest, String> {
 
 fn describe_error(err: &reqwest::Error) -> String {
     if err.is_timeout() {
-        format!("Timeout {} detik", REQUEST_TIMEOUT.as_secs())
+        format!("Timeout {} detik", request_timeout().as_secs())
     } else if err.is_connect() {
         format!("Gagal terhubung: {err}")
     } else {
@@ -295,6 +323,20 @@ fn hex_dump(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_timeout_environment_value() {
+        assert_eq!(parse_timeout(None).unwrap(), DEFAULT_TIMEOUT);
+        assert_eq!(parse_timeout(Some("")).unwrap(), DEFAULT_TIMEOUT);
+        assert_eq!(parse_timeout(Some("5")).unwrap(), Duration::from_secs(5));
+        assert_eq!(
+            parse_timeout(Some(" 3600 ")).unwrap(),
+            Duration::from_secs(3600)
+        );
+        assert!(parse_timeout(Some("0")).is_err());
+        assert!(parse_timeout(Some("3601")).is_err());
+        assert!(parse_timeout(Some("abc")).is_err());
+    }
 
     fn spec(url: &str) -> RequestSpec {
         RequestSpec {
