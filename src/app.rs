@@ -504,6 +504,8 @@ pub struct App {
     pub groups: Vec<String>,
     pub expanded_groups: BTreeSet<String>,
     pub group_filter: Option<String>,
+    pub sidebar_query: String,
+    pub sidebar_input: Option<Input>,
     pub sidebar_state: ListState,
     pub status: Option<StatusMessage>,
     pub spinner_tick: usize,
@@ -540,6 +542,8 @@ impl App {
             groups,
             expanded_groups,
             group_filter: None,
+            sidebar_query: String::new(),
+            sidebar_input: None,
             sidebar_state: ListState::default(),
             status: warning.map(StatusMessage::error),
             spinner_tick: 0,
@@ -621,6 +625,10 @@ impl App {
                 }
                 if self.help_open {
                     self.handle_help(key);
+                    return;
+                }
+                if self.sidebar_input.is_some() {
+                    self.handle_sidebar_search(event, key);
                     return;
                 }
                 if self.pane().search_input.is_some() {
@@ -710,6 +718,7 @@ impl App {
             || self.move_dialog.is_some()
             || self.export_dialog.is_some()
             || self.help_open
+            || self.sidebar_input.is_some()
             || self.pane().search_input.is_some()
         {
             return;
@@ -894,6 +903,15 @@ impl App {
 
     fn handle_normal(&mut self, key: &KeyEvent, client: &Client, tx: &Sender<(u64, ResponseData)>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.focus == Focus::Sidebar
+            && key.code == KeyCode::Esc
+            && !self.sidebar_query.is_empty()
+        {
+            self.sidebar_query.clear();
+            self.sidebar_input = None;
+            self.select_first_sidebar_row();
+            return;
+        }
         if self.focus == Focus::Response {
             match key.code {
                 KeyCode::Char('/') => {
@@ -975,6 +993,7 @@ impl App {
                     }
                 }
                 KeyCode::Char('g') => self.open_move_dialog(),
+                KeyCode::Char('/') => self.open_sidebar_search(),
                 KeyCode::Char('[') => self.cycle_group_filter(-1),
                 KeyCode::Char(']') => self.cycle_group_filter(1),
                 _ => {}
@@ -1278,6 +1297,63 @@ impl App {
         }
     }
 
+    fn effective_sidebar_query(&self) -> String {
+        self.sidebar_input
+            .as_ref()
+            .map(|input| input.value().to_string())
+            .unwrap_or_else(|| self.sidebar_query.clone())
+    }
+
+    fn collection_matches(&self, collection: &Collection, needle: &str) -> bool {
+        collection.name.to_lowercase().contains(needle)
+            || collection.url.to_lowercase().contains(needle)
+            || collection.method.as_str().to_lowercase().contains(needle)
+    }
+
+    pub fn sidebar_group_count(&self, group: &str) -> usize {
+        let query = self.effective_sidebar_query().trim().to_lowercase();
+        let group_matches = !query.is_empty() && group.to_lowercase().contains(&query);
+        self.collections
+            .iter()
+            .filter(|collection| {
+                collection.group == group
+                    && (query.is_empty()
+                        || group_matches
+                        || self.collection_matches(collection, &query))
+            })
+            .count()
+    }
+
+    fn open_sidebar_search(&mut self) {
+        self.sidebar_input = Some(Input::new(self.sidebar_query.clone()));
+        self.focus = Focus::Sidebar;
+    }
+
+    fn handle_sidebar_search(&mut self, event: &Event, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.sidebar_input = None;
+                self.sidebar_query.clear();
+                self.select_first_sidebar_row();
+            }
+            KeyCode::Enter => {
+                self.sidebar_query = self
+                    .sidebar_input
+                    .as_ref()
+                    .map(|input| input.value().trim().to_string())
+                    .unwrap_or_default();
+                self.sidebar_input = None;
+                self.select_first_sidebar_row();
+            }
+            _ => {
+                if let Some(input) = &mut self.sidebar_input {
+                    input.handle_event(event);
+                }
+                self.select_first_sidebar_row();
+            }
+        }
+    }
+
     pub fn all_groups(&self) -> Vec<String> {
         normalize_groups(self.groups.clone(), &self.collections)
     }
@@ -1294,17 +1370,36 @@ impl App {
     }
 
     pub fn sidebar_rows(&self) -> Vec<SidebarRow> {
+        let query = self.effective_sidebar_query().trim().to_lowercase();
         let mut rows = Vec::new();
+
         for group in self.visible_groups() {
+            let group_matches = !query.is_empty() && group.to_lowercase().contains(&query);
+            let children: Vec<usize> = self
+                .collections
+                .iter()
+                .enumerate()
+                .filter(|(_, collection)| {
+                    collection.group == group
+                        && (query.is_empty()
+                            || group_matches
+                            || self.collection_matches(collection, &query))
+                })
+                .map(|(index, _)| index)
+                .collect();
+
+            if !query.is_empty() && children.is_empty() && !group_matches {
+                continue;
+            }
+
             rows.push(SidebarRow::Group(group.clone()));
             if self.expanded_groups.contains(&group) {
-                for (index, collection) in self.collections.iter().enumerate() {
-                    if collection.group == group {
-                        rows.push(SidebarRow::Collection(index));
-                    }
+                for index in children {
+                    rows.push(SidebarRow::Collection(index));
                 }
             }
         }
+
         rows
     }
 
@@ -1993,6 +2088,8 @@ impl App {
         };
         let group = item.group.clone();
         self.group_filter = None;
+        self.sidebar_query.clear();
+        self.sidebar_input = None;
         self.expanded_groups.insert(group);
         let rows = self.sidebar_rows();
         if let Some(position) = rows
@@ -2198,6 +2295,8 @@ SIDEBAR
   Up/Down, j/k     Pindah baris pohon
   Enter / Space    Buka/lipat group; buka collection
   Left/Right, h/l  Lipat/buka group
+  /                Cari collection (nama/URL/method/group)
+  Esc              Hapus filter pencarian
   g                Pindah collection ke group
   d                Hapus collection
   [ / ]            Filter group
@@ -2701,6 +2800,51 @@ mod tests {
         app.request_close_tab();
         assert!(app.confirm.is_none());
         assert_eq!(app.tabs.len(), 1);
+    }
+
+    #[test]
+    fn sidebar_search_filters_collections_and_groups() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Empty".to_string()],
+            None,
+        );
+
+        app.sidebar_query = "beta".to_string();
+        assert_eq!(visible_collections(&app), vec![1]);
+        assert!(
+            !app.sidebar_rows()
+                .contains(&SidebarRow::Group("Empty".to_string()))
+        );
+
+        app.sidebar_query = "demo".to_string();
+        assert_eq!(visible_collections(&app), vec![0]);
+
+        app.sidebar_query = "patch".to_string();
+        assert_eq!(visible_collections(&app), vec![0, 1]);
+
+        app.sidebar_query.clear();
+        assert_eq!(visible_collections(&app), vec![0, 1]);
+        assert!(
+            app.sidebar_rows()
+                .contains(&SidebarRow::Group("Empty".to_string()))
+        );
+    }
+
+    #[test]
+    fn sidebar_group_count_respects_filter() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            Vec::new(),
+            None,
+        );
+        assert_eq!(app.sidebar_group_count("Demo"), 1);
+
+        app.sidebar_query = "beta".to_string();
+        assert_eq!(app.sidebar_group_count("Demo"), 0);
+        assert_eq!(app.sidebar_group_count("Other"), 1);
     }
 
     #[test]

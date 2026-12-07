@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -88,26 +90,54 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let searching = app.sidebar_input.is_some() || !app.sidebar_query.is_empty();
+    let (search_area, list_area) = if searching {
+        let [search, list] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        (Some(search), list)
+    } else {
+        (None, inner)
+    };
+
+    if let Some(search_area) = search_area {
+        if let Some(input) = &app.sidebar_input {
+            draw_input_line(frame, search_area, input, "Cari: ", true);
+        } else {
+            frame.render_widget(
+                Paragraph::new(format!("Filter: {}  (Esc hapus)", app.sidebar_query))
+                    .style(Style::default().fg(Color::DarkGray)),
+                search_area,
+            );
+        }
+    }
+
     let rows = app.sidebar_rows();
     if rows.is_empty() {
         frame.render_widget(
-            Paragraph::new("Belum ada koleksi (s untuk simpan)")
+            Paragraph::new("Tidak ada collection yang cocok")
                 .style(Style::default().fg(Color::DarkGray)),
-            inner,
+            list_area,
         );
         return;
     }
+
+    let collections = &app.collections;
+    let expanded_groups = &app.expanded_groups;
+    let counts: HashMap<String, usize> = app
+        .all_groups()
+        .into_iter()
+        .map(|group| {
+            let count = app.sidebar_group_count(&group);
+            (group, count)
+        })
+        .collect();
 
     let items: Vec<ListItem> = rows
         .iter()
         .map(|row| match row {
             SidebarRow::Group(group) => {
-                let expanded = app.expanded_groups.contains(group);
-                let count = app
-                    .collections
-                    .iter()
-                    .filter(|collection| &collection.group == group)
-                    .count();
+                let expanded = expanded_groups.contains(group);
+                let count = counts.get(group).copied().unwrap_or(0);
                 let marker = if expanded { "▾" } else { "▸" };
                 let style = if count == 0 {
                     Style::default().fg(Color::DarkGray)
@@ -123,7 +153,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
                 ]))
             }
             SidebarRow::Collection(index) => {
-                let collection = &app.collections[*index];
+                let collection = &collections[*index];
                 let method = collection.method.as_str();
                 let name = collection.name.as_str();
                 let url = collection.url.as_str();
@@ -147,18 +177,18 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             .bg(Color::DarkGray)
             .add_modifier(Modifier::BOLD),
     );
-    frame.render_stateful_widget(list, inner, &mut app.sidebar_state);
+    frame.render_stateful_widget(list, list_area, &mut app.sidebar_state);
 
     let offset = app.sidebar_state.offset();
-    for visible in 0..inner.height as usize {
+    for visible in 0..list_area.height as usize {
         let index = offset + visible;
         if index >= rows.len() {
             break;
         }
         let rect = Rect {
-            x: inner.x,
-            y: inner.y + visible as u16,
-            width: inner.width,
+            x: list_area.x,
+            y: list_area.y + visible as u16,
+            width: list_area.width,
             height: 1,
         };
         app.hit.sidebar_rows.push((rect, index));
@@ -1001,6 +1031,9 @@ fn border_style(focused: bool) -> Style {
 }
 
 fn hints(app: &App) -> String {
+    if app.sidebar_input.is_some() {
+        return "Enter terapkan · Esc hapus".to_string();
+    }
     if app.pane().search_input.is_some() {
         return "Enter cari · Esc batal".to_string();
     }
@@ -1035,7 +1068,7 @@ fn hints(app: &App) -> String {
         PaneMode::Loading => "Esc batalkan".to_string(),
         PaneMode::Normal => {
             let base = match app.focus {
-                Focus::Sidebar => "Enter buka/lipat · ←/→ · g pindah · d hapus".to_string(),
+                Focus::Sidebar => "Enter buka/lipat · / cari · g pindah · d hapus".to_string(),
                 Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
                 Focus::Url => "i edit · m method · y copy · E export · Ctrl+S kirim".to_string(),
                 Focus::Sections => "←/→ pilih bagian · Enter konten".to_string(),
@@ -1347,6 +1380,42 @@ mod tests {
 
         let text = render_text(&mut app, 120, 34);
         assert!(text.contains("Cari:"));
+    }
+
+    #[test]
+    fn renders_sidebar_filter_line() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![Collection {
+                name: "Alpha".to_string(),
+                group: "Demo".to_string(),
+                method: Method::Get,
+                url: "https://alpha.example".to_string(),
+                params: Vec::new(),
+                headers: Vec::new(),
+                body: String::new(),
+                updated_at: 0,
+            }],
+            Vec::new(),
+            None,
+        );
+        app.sidebar_query = "alpha".to_string();
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Filter: alpha"));
+        assert!(text.contains("Alpha"));
+    }
+
+    #[test]
+    fn renders_sidebar_search_prompt() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.sidebar_input = Some(Input::new("alp".to_string()));
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Cari: alp"));
     }
 
     #[test]

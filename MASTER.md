@@ -14,7 +14,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 ### 1.1 Yang termasuk
 
 - Beberapa request tab terbuka sekaligus; tiap tab punya builder, response, dan status loading sendiri.
-- Koleksi tersimpan dalam **group**; sidebar berbentuk pohon group → collection dan bisa difilter per group.
+- Koleksi tersimpan dalam **group**; sidebar berbentuk pohon group → collection, bisa difilter per group dan dicari.
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`.
 - Request builder: URL, query params, headers, raw JSON body.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
@@ -346,6 +346,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
   - Group row: `▾ Group (n)` jika terbuka, `▸ Group (n)` jika tertutup. Group tanpa collection tetap tampil dengan `(0)` dan warna redup.
   - Collection row: indentasi dua spasi, lalu `METHOD name — url`; URL dipotong sesuai lebar.
 - Group filter: `[` / `]` saat fokus Sidebar. Urutan: `All`, lalu semua group terurut, termasuk group kosong.
+- Sidebar search: baris `Cari:` saat input, `Filter: <query> (Esc hapus)` setelah commit. Saat query aktif, group tanpa hasil disembunyikan.
 - Request tab bar: satu tab per `RequestPane`; judul = `current_name` / `draft_title` / `New request`; prefix `* ` jika dirty; spinner di depan jika tab sedang loading.
 - Method dan URL adalah dua block ber-border terpisah, masing-masing berjudul `Method` dan `URL`.
 - URL kosong dan tidak diedit menampilkan placeholder `https://api.example.com/...`.
@@ -415,6 +416,8 @@ Warna:
 | Sidebar | `Up`/`Down`, `j`/`k` | Pindah item |
 | Sidebar | `Enter` / `Space` | Group: buka/lipat. Collection: buka/reuse tab |
 | Sidebar | `Left`/`Right`, `h`/`l` | Group: lipat/buka. `Left` pada collection: pilih parent group |
+| Sidebar | `/` | Cari collection berdasarkan nama/URL/method/group |
+| Sidebar | `Esc` | Hapus filter pencarian sidebar |
 | Sidebar | `d` | Konfirmasi hapus koleksi (hanya pada collection) |
 | Sidebar | `g` | Dialog pindah group (hanya pada collection) |
 | Sidebar | `[` / `]` | Siklus filter group, termasuk group kosong |
@@ -544,7 +547,16 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - `q` keluar; jika ada tab dirty muncul konfirmasi `Keluar`. `Ctrl+C` tetap keluar paksa.
 - Menutup tab terakhir membuat tab blank dengan id baru (menghindari tabrakan hasil HTTP lama).
 
-### 7.13 Group & hapus
+### 7.13 Pencarian sidebar
+
+- `/` saat fokus Sidebar membuka input `Cari:`; filter berjalan live saat mengetik.
+- Pencarian case-insensitive pada nama collection, URL, method, dan nama group.
+- Jika nama group cocok, semua collection di group itu ditampilkan.
+- Group tanpa hasil disembunyikan selama query aktif; group kosong kembali tampil saat query dihapus.
+- `Enter` menyimpan query sebagai filter; `Esc` menghapus filter.
+- Selection direset ke baris collection pertama yang terlihat.
+
+### 7.14 Group & hapus
 
 - Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
 - `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
@@ -714,6 +726,7 @@ cargo test
 | Headers | `v` → tampil header response; `y` copy seluruh header |
 | Search | `/` → ketik → Enter → `n/N`; status `1/N` |
 | Tab safety | Edit → judul `*`; `x`/`q` meminta konfirmasi; `D` menduplikasi tab |
+| Sidebar search | `/` → `beta` → Enter → hanya Beta; Esc → semua group kembali |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
@@ -757,5 +770,6 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] `y` menyalin URL/body/response/headers sesuai fokus.
 - [ ] `v` menampilkan response headers; `/` + `n/N` mencari body.
 - [ ] Tab dirty bertanda `*`; tutup/keluar meminta konfirmasi; `D` menduplikasi tab.
+- [ ] `/` memfilter sidebar berdasarkan nama/URL/method/group; `Esc` menghapus filter.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
