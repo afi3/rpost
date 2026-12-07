@@ -22,6 +22,8 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Group kosong tetap ditampilkan dan disimpan.
 - Import perintah `curl` satu baris ke tab baru.
 - Navigasi keyboard penuh, ditambah klik dan scroll mouse pada elemen utama.
+- Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
+- Copy URL/body/response via OSC52 dan overlay bantuan `?`.
 
 ### 1.2 Non-goals (jangan diimplementasikan)
 
@@ -30,7 +32,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Proxy, environment variables, variable interpolation.
 - Import/export Postman/OpenAPI, folder bertingkat, riwayat request.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
-- Syntax highlighting, clipboard, plugin, pengaturan UI.
+- Syntax highlighting, plugin, pengaturan UI.
 - Response headers ditampilkan (hanya status/time/size/body).
 
 ---
@@ -69,7 +71,7 @@ Alasan keputusan:
 |---|---|
 | `[[bin]] name = "rp"` saja | Satu artefak; `package.name` sudah `rpost` |
 | `tokio` tanpa `full` | Hanya butuh runtime, macro, channel, timer |
-| `crossterm` fitur `event-stream` | `EventStream` untuk `tokio::select!` |
+| `crossterm` fitur `event-stream`, `osc52` | `EventStream` untuk `tokio::select!`; copy export via OSC52 |
 | `ratatui-textarea` | Editor multiline untuk Body; 0.9.x kompatibel dengan ratatui 0.30 |
 | `tui-input` | Line editor untuk URL, sel tabel, nama/group, import curl |
 | `reqwest` `native-tls` | macOS memakai Security.framework, tanpa cmake/aws-lc. Linux butuh `libssl-dev` |
@@ -88,7 +90,9 @@ Alasan keputusan:
 | `src/ui.rs` | Semua rendering ratatui; tidak mengubah state bisnis |
 | `src/http.rs` | Build request, eksekusi async, pemrosesan response |
 | `src/storage.rs` | Resolusi path, load/save atomik, recovery file korup |
-| `src/curl.rs` | Parser perintah curl menjadi request |
+| `src/curl.rs` | Parser perintah curl menjadi request; generator curl dari request |
+
+CI: `.github/workflows/ci.yml` menjalankan fmt, clippy, test, dan build di Ubuntu.
 
 Aturan dependensi: `model` tidak mengimpor modul lain; `app` boleh mengimpor `model`/`http`/`storage`/`curl`; `ui` menerima `&mut App` hanya untuk widget state (`ListState`, `TableState`, `TextArea`, `Input`) dan tidak mengubah data request/koleksi; `http`, `storage`, dan `curl` tidak mengimpor `ui`/`app`.
 
@@ -281,7 +285,7 @@ Dilakukan di task async, bukan di UI thread:
 
 ### 5.6 Import curl
 
-Perintah `I` membuka dialog satu baris. `Enter` memanggil `curl::parse`; hasilnya menjadi tab baru dengan title `Imported`. `Esc` membatalkan. Parser mendukung:
+Perintah `I` membuka editor multiline. `Ctrl+S`/`F5`/`Ctrl+Enter` memanggil `curl::parse`; hasilnya menjadi tab baru dengan title `Imported`. `Enter` menambah baris baru; `Esc` membatalkan. Parser mendukung:
 
 - `curl` opsional; URL posisional atau `--url`.
 - `-X/--request`, `-H/--header`, `-d/--data/--data-raw/--data-binary/--data-urlencode`, `--json`.
@@ -296,6 +300,18 @@ Perintah `I` membuka dialog satu baris. `Enter` memanggil `curl::parse`; hasilny
 - `--json` → body JSON + `Content-Type: application/json`.
 - `-X GET`/`DELETE` dengan body → error (body akan diabaikan oleh client).
 - URL tanpa scheme → prefix `http://`.
+
+### 5.7 Export curl
+
+- `E` membuat preview perintah curl dari request tab aktif.
+- Method ditulis `-X <METHOD>`; URL yang diekspor adalah URL final (params enabled sudah di-append).
+- Header enabled + key non-kosong diekspor; duplikat case-insensitive: baris terakhir menang.
+- Body hanya untuk POST/PUT/PATCH; jika belum ada `Content-Type`, tambahkan `application/json`.
+- Body memakai `--data-raw` agar newline tidak dihapus curl.
+- Semua argumen di-shell-quote dengan kutip tunggal; `'` di-escape.
+- `Enter` / `c` / `y` menyalin command ke clipboard host via OSC52; `Esc` tutup; `j/k`, `PgUp/PgDn`, `g/G` scroll preview.
+- OSC52 membutuhkan dukungan terminal; di bawah tmux perlu `set-clipboard` yang sesuai.
+- URL kosong/tidak valid → error, preview tidak dibuka.
 
 ---
 
@@ -332,6 +348,7 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
 - Popup:
   - Simpan: `Name` dan `Group` (dua field), hint `Tab ganti field · Enter simpan · Esc batal`.
   - Import: editor multiline curl + hint; `Ctrl+S`/`F5`/`Ctrl+Enter` impor.
+  - Export: preview perintah curl + hint copy/scroll.
   - Pindah group: daftar group + `+ Group baru…`, atau input group baru.
   - Konfirmasi: hapus/timpa, `y`/`n`.
 
@@ -370,6 +387,9 @@ Warna:
 | `n` | Tab request baru (blank) |
 | `x` atau `Ctrl+W` | Tutup tab aktif; jika habis, buat tab blank |
 | `I` | Buka dialog import curl |
+| `E` | Buka preview export curl |
+| `y` | Copy URL/body/response sesuai fokus (OSC52) |
+| `?` | Buka/tutup overlay bantuan |
 | `Ctrl+Left` / `Ctrl+Right` | Tab request sebelumnya / berikutnya |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | Alias tab sebelumnya / berikutnya |
 | `Esc` | No-op |
@@ -471,7 +491,22 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Klik saat pane `Loading` tidak memulai edit; fokus/tab tetap bisa dipindah.
 - Klik pada area edit lain akan meng-commit edit yang sedang aktif lebih dulu.
 
-### 7.9 Group & hapus
+### 7.9 Export curl
+
+- `E` membuka preview perintah curl.
+- `Enter`/`c`/`y` menyalin ke clipboard via OSC52.
+- `j/k`, `PgUp/PgDn`, `g/G` scroll; `Esc` tutup.
+- Setelah sukses, footer menampilkan `Curl disalin ke clipboard`.
+- Tidak ada file yang ditulis.
+
+### 7.10 Bantuan
+
+- `?` membuka overlay keybindings.
+- `j/k`, `PgUp/PgDn`, `g/G` scroll.
+- `Esc` atau `?` menutup.
+- Overlay bersifat read-only dan tidak mengubah state request.
+
+### 7.11 Group & hapus
 
 - Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
 - `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
@@ -616,8 +651,9 @@ cargo test
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp` |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab |
-| `curl` | `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris dipertahankan, `@file`/multipart ditolak |
-| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response |
+| `curl` | Import: `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
+| `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay |
+| `app` | Copy target URL/body/response; scroll help; export dialog |
 
 ### 10.3 Smoke test PTY
 
@@ -635,6 +671,9 @@ cargo test
 | Abort/timeout | `Esc` → `Dibatalkan`; endpoint menggantung → `Timeout 30 detik` |
 | Ukuran terminal | 50×15 → pesan minimum |
 | Import multiline | Paste curl httpbin dengan 4 header + body JSON multi-baris → `Ctrl+S` → semua field benar |
+| Export curl | `E` → preview → `Enter` → OSC52 berisi command yang benar; tidak ada file |
+| Copy | Fokus URL/body/response → `y` → OSC52 berisi teks yang benar |
+| Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
 
@@ -649,6 +688,8 @@ cargo test
 cargo build
 cargo run
 ```
+
+CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 
 ---
 
@@ -671,3 +712,7 @@ cargo run
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
 - [ ] Klik URL/tab request/tab section/baris tabel/group sidebar dan wheel response bekerja.
+- [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.
+- [ ] `y` menyalin URL/body/response sesuai fokus.
+- [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
+- [ ] CI menjalankan fmt, clippy, test, dan build.

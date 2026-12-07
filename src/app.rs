@@ -1,9 +1,12 @@
 use std::collections::BTreeSet;
+use std::io::stdout;
 use std::path::PathBuf;
 
+use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use crossterm::execute;
 use ratatui::layout::{Position, Rect};
 use ratatui::widgets::{ListState, TableState};
 use ratatui_textarea::{Input as TextInput, TextArea};
@@ -60,6 +63,11 @@ pub struct HitAreas {
     pub table: Option<TableHit>,
     pub body: Rect,
     pub response: Rect,
+}
+
+pub struct ExportDialog {
+    pub command: String,
+    pub scroll: u16,
 }
 
 pub struct MoveDialog {
@@ -449,6 +457,11 @@ pub struct App {
     pub confirm: Option<ConfirmKind>,
     pub import_dialog: Option<ImportDialog>,
     pub move_dialog: Option<MoveDialog>,
+    pub export_dialog: Option<ExportDialog>,
+    pub export_view_height: u16,
+    pub help_open: bool,
+    pub help_scroll: u16,
+    pub help_view_height: u16,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
@@ -480,6 +493,11 @@ impl App {
             confirm: None,
             import_dialog: None,
             move_dialog: None,
+            export_dialog: None,
+            export_view_height: 1,
+            help_open: false,
+            help_scroll: 0,
+            help_view_height: 1,
             store_path,
             pending_save: None,
             next_tab_id: 1,
@@ -542,6 +560,14 @@ impl App {
                     self.handle_move_dialog(event, key);
                     return;
                 }
+                if self.export_dialog.is_some() {
+                    self.handle_export_dialog(key);
+                    return;
+                }
+                if self.help_open {
+                    self.handle_help(key);
+                    return;
+                }
                 match self.pane().mode {
                     PaneMode::Normal => self.handle_normal(key, client, tx),
                     PaneMode::Editing(target) => {
@@ -585,20 +611,24 @@ impl App {
         }
     }
 
-    fn send(&mut self, client: &Client, tx: &Sender<(u64, ResponseData)>) {
-        if !matches!(self.pane().mode, PaneMode::Normal) {
-            return;
-        }
-
+    fn request_spec(&self) -> RequestSpec {
         let pane = self.pane();
-        let spec = RequestSpec {
+        RequestSpec {
             method: pane.method,
             url: pane.url.value().to_string(),
             params: pane.params.clone(),
             headers: pane.headers.clone(),
             body: pane.body_text(),
-        };
-        let tab_id = pane.id;
+        }
+    }
+
+    fn send(&mut self, client: &Client, tx: &Sender<(u64, ResponseData)>) {
+        if !matches!(self.pane().mode, PaneMode::Normal) {
+            return;
+        }
+
+        let spec = self.request_spec();
+        let tab_id = self.pane().id;
 
         self.pane_mut().mode = PaneMode::Loading;
         self.pane_mut().abort_handle = None;
@@ -617,6 +647,8 @@ impl App {
             || self.save_dialog.is_some()
             || self.import_dialog.is_some()
             || self.move_dialog.is_some()
+            || self.export_dialog.is_some()
+            || self.help_open
         {
             return;
         }
@@ -800,6 +832,12 @@ impl App {
             KeyCode::Char('x') if !ctrl => self.close_tab(),
             KeyCode::Char('w') if ctrl => self.close_tab(),
             KeyCode::Char('I') if !ctrl => self.open_import(),
+            KeyCode::Char('E') if !ctrl => self.open_export(),
+            KeyCode::Char('y') if !ctrl => self.copy_current(),
+            KeyCode::Char('?') if !ctrl => {
+                self.help_open = true;
+                self.help_scroll = 0;
+            }
             KeyCode::Left if ctrl => self.switch_tab(-1),
             KeyCode::Right if ctrl => self.switch_tab(1),
             KeyCode::PageUp if ctrl => self.switch_tab(-1),
@@ -1103,6 +1141,9 @@ impl App {
             }
             return;
         }
+        if self.export_dialog.is_some() {
+            return;
+        }
 
         let target = match self.pane().mode {
             PaneMode::Editing(target) => Some(target),
@@ -1366,6 +1407,157 @@ impl App {
             }
         }
         self.clamp_sidebar();
+    }
+
+    fn open_export(&mut self) {
+        let spec = self.request_spec();
+        match curl::export(&spec) {
+            Ok(command) => {
+                self.export_dialog = Some(ExportDialog { command, scroll: 0 });
+                self.export_view_height = 1;
+            }
+            Err(error) => {
+                self.status = Some(StatusMessage::error(error));
+            }
+        }
+    }
+
+    fn handle_export_dialog(&mut self, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.export_dialog = None,
+            KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('y') => self.copy_export(),
+            KeyCode::Char('j') | KeyCode::Down => self.scroll_export(1),
+            KeyCode::Char('k') | KeyCode::Up => self.scroll_export(-1),
+            KeyCode::PageDown => {
+                self.scroll_export(self.export_view_height.max(1) as isize);
+            }
+            KeyCode::PageUp => {
+                self.scroll_export(-(self.export_view_height.max(1) as isize));
+            }
+            KeyCode::Char('g') => {
+                if let Some(dialog) = &mut self.export_dialog {
+                    dialog.scroll = 0;
+                }
+            }
+            KeyCode::Char('G') => {
+                let max = self.export_max_scroll();
+                if let Some(dialog) = &mut self.export_dialog {
+                    dialog.scroll = max;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn scroll_export(&mut self, delta: isize) {
+        let max = self.export_max_scroll() as isize;
+        if let Some(dialog) = &mut self.export_dialog {
+            dialog.scroll = (dialog.scroll as isize + delta).clamp(0, max) as u16;
+        }
+    }
+
+    fn export_max_scroll(&self) -> u16 {
+        let lines = self
+            .export_dialog
+            .as_ref()
+            .map_or(0, |dialog| dialog.command.lines().count());
+        lines
+            .saturating_sub(self.export_view_height.max(1) as usize)
+            .min(u16::MAX as usize) as u16
+    }
+
+    fn handle_help(&mut self, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('?') => self.help_open = false,
+            KeyCode::Char('j') | KeyCode::Down => self.scroll_help(1),
+            KeyCode::Char('k') | KeyCode::Up => self.scroll_help(-1),
+            KeyCode::PageDown => {
+                self.scroll_help(self.help_view_height.max(1) as isize);
+            }
+            KeyCode::PageUp => {
+                self.scroll_help(-(self.help_view_height.max(1) as isize));
+            }
+            KeyCode::Char('g') => self.help_scroll = 0,
+            KeyCode::Char('G') => self.help_scroll = self.help_max_scroll(),
+            _ => {}
+        }
+    }
+
+    fn scroll_help(&mut self, delta: isize) {
+        let max = self.help_max_scroll() as isize;
+        self.help_scroll = (self.help_scroll as isize + delta).clamp(0, max) as u16;
+    }
+
+    fn help_max_scroll(&self) -> u16 {
+        let lines = HELP_TEXT.lines().count();
+        lines
+            .saturating_sub(self.help_view_height.max(1) as usize)
+            .min(u16::MAX as usize) as u16
+    }
+
+    fn copy_export(&mut self) {
+        let Some(dialog) = self.export_dialog.as_ref() else {
+            return;
+        };
+        let command = dialog.command.clone();
+        if self.copy_text(command, "Curl") {
+            self.export_dialog = None;
+        }
+    }
+
+    fn copy_current(&mut self) {
+        match self.copy_target() {
+            Some((text, label)) => {
+                self.copy_text(text, label);
+            }
+            None => {
+                self.status = Some(StatusMessage::info("Tidak ada teks untuk disalin"));
+            }
+        }
+    }
+
+    fn copy_target(&self) -> Option<(String, &'static str)> {
+        match self.focus {
+            Focus::Url => {
+                let url = self.pane().url.value().to_string();
+                (!url.is_empty()).then_some((url, "URL"))
+            }
+            Focus::RequestContent if self.pane().section == RequestSection::Body => {
+                let body = self.pane().body_text();
+                (!body.is_empty()).then_some((body, "Body"))
+            }
+            Focus::Response => {
+                let response = self.pane().response.as_ref()?;
+                if let Some(error) = &response.error {
+                    (!error.is_empty()).then_some((error.clone(), "Response"))
+                } else {
+                    (!response.rendered.is_empty())
+                        .then_some((response.rendered.clone(), "Response"))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn copy_text(&mut self, text: String, label: &str) -> bool {
+        if text.is_empty() {
+            self.status = Some(StatusMessage::info(format!("{label} kosong")));
+            return false;
+        }
+        match execute!(stdout(), CopyToClipboard::to_clipboard_from(text)) {
+            Ok(()) => {
+                self.status = Some(StatusMessage::success(format!(
+                    "{label} disalin ke clipboard"
+                )));
+                true
+            }
+            Err(error) => {
+                self.status = Some(StatusMessage::error(format!(
+                    "Gagal menyalin ke clipboard: {error}"
+                )));
+                false
+            }
+        }
     }
 
     fn open_save(&mut self) {
@@ -1706,6 +1898,49 @@ fn insert_paste(input: &mut Input, text: &str) {
     }
 }
 
+pub const HELP_TEXT: &str = "\
+GLOBAL
+  q, Ctrl+C        Keluar
+  ?                Buka/tutup bantuan
+  Tab / Shift+Tab  Pindah fokus
+  Ctrl+S / F5      Kirim request
+  s                Simpan collection
+  n                Tab request baru
+  x / Ctrl+W       Tutup tab aktif
+  Ctrl+Left/Right  Pindah tab request
+  E                Preview export curl
+  I                Import curl
+  y                Copy URL/body/response sesuai fokus
+
+SIDEBAR
+  Up/Down, j/k     Pindah baris pohon
+  Enter / Space    Buka/lipat group; buka collection
+  Left/Right, h/l  Lipat/buka group
+  g                Pindah collection ke group
+  d                Hapus collection
+  [ / ]            Filter group
+
+REQUEST
+  i / Enter        Edit URL / sel / body
+  m                Ganti method
+  Left/Right       Pilih Params/Headers/Body
+  a / d / Space    Tambah / hapus / toggle baris
+  Tab / Shift+Tab  Pindah kolom atau field
+  Esc              Simpan buffer dan kembali
+  Ctrl+S           Kirim
+
+RESPONSE
+  j/k, PgUp/PgDn   Scroll
+  g/G              Atas/bawah
+  h/l              Scroll horizontal
+  w                Toggle wrap
+  y                Copy response
+
+MOUSE
+  Klik             Fokus/aksi pada elemen
+  Wheel            Scroll sidebar/tabel/body/response
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2025,6 +2260,71 @@ mod tests {
 
         app.open_selected();
         assert!(app.sidebar_rows().contains(&SidebarRow::Collection(0)));
+    }
+
+    #[test]
+    fn export_dialog_generates_curl_for_active_request() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![collection("one", "Demo")],
+            Vec::new(),
+            None,
+        );
+        app.open_collection(0);
+        app.open_export();
+
+        let command = app
+            .export_dialog
+            .as_ref()
+            .expect("export dialog")
+            .command
+            .clone();
+        assert!(command.contains("curl -X PATCH"));
+        assert!(command.contains("--data-raw"));
+    }
+
+    #[test]
+    fn copy_target_follows_focus() {
+        let mut app = app();
+        app.focus = Focus::Url;
+        app.pane_mut().url = Input::new("https://example.com".to_string());
+        assert_eq!(
+            app.copy_target(),
+            Some(("https://example.com".to_string(), "URL"))
+        );
+
+        app.pane_mut().section = RequestSection::Body;
+        app.pane_mut().body = textarea_from_text("{\n  \"a\": 1\n}");
+        app.focus = Focus::RequestContent;
+        assert_eq!(
+            app.copy_target(),
+            Some(("{\n  \"a\": 1\n}".to_string(), "Body"))
+        );
+
+        app.pane_mut().response = Some(ResponseData {
+            rendered: "{\"ok\": true}".to_string(),
+            ..ResponseData::default()
+        });
+        app.focus = Focus::Response;
+        assert_eq!(
+            app.copy_target(),
+            Some(("{\"ok\": true}".to_string(), "Response"))
+        );
+
+        app.focus = Focus::Sidebar;
+        assert!(app.copy_target().is_none());
+    }
+
+    #[test]
+    fn help_scroll_clamps_to_content() {
+        let mut app = app();
+        app.help_open = true;
+        app.help_view_height = 5;
+        let max = app.help_max_scroll();
+        app.scroll_help(10_000);
+        assert_eq!(app.help_scroll, max);
+        app.scroll_help(-10_000);
+        assert_eq!(app.help_scroll, 0);
     }
 
     #[test]

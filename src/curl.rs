@@ -1,3 +1,4 @@
+use crate::http::RequestSpec;
 use crate::model::{Method, Row};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +227,86 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
     })
 }
 
+pub fn export(request: &RequestSpec) -> Result<String, String> {
+    if request.url.trim().is_empty() {
+        return Err("URL kosong".to_string());
+    }
+
+    let mut url =
+        reqwest::Url::parse(&request.url).map_err(|error| format!("URL tidak valid: {error}"))?;
+    let has_params = request
+        .params
+        .iter()
+        .any(|row| row.enabled && !row.key.trim().is_empty());
+    if has_params {
+        let mut pairs = url.query_pairs_mut();
+        for row in &request.params {
+            if row.enabled && !row.key.trim().is_empty() {
+                pairs.append_pair(&row.key, &row.value);
+            }
+        }
+    }
+    let url_text = if has_params {
+        url.as_str()
+    } else {
+        request.url.as_str()
+    };
+
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for row in &request.headers {
+        if !row.enabled || row.key.trim().is_empty() {
+            continue;
+        }
+        let name = row.key.trim().to_string();
+        if let Some(existing) = headers
+            .iter_mut()
+            .find(|(key, _)| key.eq_ignore_ascii_case(&name))
+        {
+            *existing = (name, row.value.clone());
+        } else {
+            headers.push((name, row.value.clone()));
+        }
+    }
+
+    let body = if request.method.has_body() && !request.body.trim().is_empty() {
+        let has_content_type = headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("Content-Type"));
+        if !has_content_type {
+            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        }
+        Some(request.body.as_str())
+    } else {
+        None
+    };
+
+    let mut parts = vec![
+        format!("curl -X {}", request.method.as_str()),
+        shell_quote(url_text),
+    ];
+    for (name, value) in &headers {
+        parts.push(format!("-H {}", shell_quote(&format!("{name}: {value}"))));
+    }
+    if let Some(body) = body {
+        parts.push(format!("--data-raw {}", shell_quote(body)));
+    }
+
+    let mut output = String::new();
+    output.push_str(&parts[0]);
+    output.push(' ');
+    output.push_str(&parts[1]);
+    for part in &parts[2..] {
+        output.push_str(" \\\n  ");
+        output.push_str(part);
+    }
+    output.push('\n');
+    Ok(output)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn take_value(
     tokens: &[String],
     index: &mut usize,
@@ -437,6 +518,72 @@ mod tests {
             .iter()
             .find(|row| row.key.eq_ignore_ascii_case(name))
             .map(|row| row.value.as_str())
+    }
+
+    fn export_row(key: &str, value: &str) -> Row {
+        Row {
+            key: key.to_string(),
+            value: value.to_string(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn exports_get_with_params() {
+        let request = RequestSpec {
+            method: Method::Get,
+            url: "https://example.com/a?x=1".to_string(),
+            params: vec![export_row("q", "a b")],
+            headers: Vec::new(),
+            body: String::new(),
+        };
+        assert_eq!(
+            export(&request).unwrap(),
+            "curl -X GET 'https://example.com/a?x=1&q=a+b'\n"
+        );
+    }
+
+    #[test]
+    fn exports_post_with_headers_and_multiline_body() {
+        let body = "{\n  \"a\": 1\n}";
+        let request = RequestSpec {
+            method: Method::Post,
+            url: "https://example.com".to_string(),
+            params: Vec::new(),
+            headers: vec![export_row("Accept", "application/json")],
+            body: body.to_string(),
+        };
+        let output = export(&request).unwrap();
+        assert!(output.starts_with("curl -X POST 'https://example.com'"));
+        assert!(output.contains("-H 'Accept: application/json'"));
+        assert!(output.contains("-H 'Content-Type: application/json'"));
+        assert!(output.contains(&format!("--data-raw '{body}'")));
+    }
+
+    #[test]
+    fn exports_escape_single_quotes() {
+        let request = RequestSpec {
+            method: Method::Post,
+            url: "https://example.com".to_string(),
+            params: Vec::new(),
+            headers: vec![export_row("X-Test", "it's")],
+            body: "it's".to_string(),
+        };
+        let output = export(&request).unwrap();
+        assert!(output.contains("-H 'X-Test: it'\\''s'"));
+        assert!(output.contains("--data-raw 'it'\\''s'"));
+    }
+
+    #[test]
+    fn export_rejects_empty_url() {
+        let request = RequestSpec {
+            method: Method::Get,
+            url: "  ".to_string(),
+            params: Vec::new(),
+            headers: Vec::new(),
+            body: String::new(),
+        };
+        assert!(export(&request).unwrap_err().contains("URL kosong"));
     }
 
     #[test]

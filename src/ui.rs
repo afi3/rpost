@@ -7,7 +7,7 @@ use ratatui::widgets::{
 };
 use tui_input::Input;
 
-use crate::app::{App, HitAreas, RequestPane, SidebarRow, TableHit};
+use crate::app::{App, HELP_TEXT, HitAreas, RequestPane, SidebarRow, TableHit};
 use crate::model::{
     Col, ConfirmKind, EditTarget, Focus, PaneMode, RequestSection, SaveField, StatusLevel,
 };
@@ -64,11 +64,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.move_dialog.is_some() {
         draw_move_popup(frame, app, area);
     }
+    if app.export_dialog.is_some() {
+        draw_export_popup(frame, app, area);
+    }
     if app.confirm.is_none() && app.save_dialog.is_some() {
         draw_save_popup(frame, app, area);
     }
     if let Some(kind) = &app.confirm {
         draw_confirm_popup(frame, app, area, kind);
+    }
+    if app.help_open {
+        draw_help_popup(frame, app, area);
     }
 }
 
@@ -647,6 +653,57 @@ fn draw_save_popup(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+fn draw_help_popup(frame: &mut Frame, app: &mut App, area: Rect) {
+    let width = (area.width * 9 / 10).clamp(50, 110).min(area.width);
+    let height = (area.height * 4 / 5).clamp(10, 30).min(area.height);
+    let rect = centered_rect(width, height, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Help · Keybindings");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let [text_area, hint_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    app.help_view_height = text_area.height;
+    frame.render_widget(
+        Paragraph::new(HELP_TEXT).scroll((app.help_scroll, 0)),
+        text_area,
+    );
+    frame.render_widget(
+        Paragraph::new("j/k scroll · PgUp/PgDn · Esc/? tutup")
+            .style(Style::default().fg(Color::DarkGray)),
+        hint_area,
+    );
+}
+
+fn draw_export_popup(frame: &mut Frame, app: &mut App, area: Rect) {
+    let width = (area.width * 9 / 10).clamp(40, 110).min(area.width);
+    let height = 18.min(area.height);
+    let rect = centered_rect(width, height, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Export curl");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let Some(dialog) = &app.export_dialog else {
+        return;
+    };
+    let [text_area, hint_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    app.export_view_height = text_area.height;
+    frame.render_widget(
+        Paragraph::new(dialog.command.as_str()).scroll((dialog.scroll, 0)),
+        text_area,
+    );
+    frame.render_widget(
+        Paragraph::new("Enter/c copy · j/k scroll · Esc tutup")
+            .style(Style::default().fg(Color::DarkGray)),
+        hint_area,
+    );
+}
+
 fn draw_move_popup(frame: &mut Frame, app: &App, area: Rect) {
     let Some(dialog) = &app.move_dialog else {
         return;
@@ -828,11 +885,17 @@ fn border_style(focused: bool) -> Style {
 }
 
 fn hints(app: &App) -> String {
+    if app.help_open {
+        return "j/k scroll · Esc/? tutup".to_string();
+    }
     if app.save_dialog.is_some() {
         return "Tab ganti field · Enter simpan · Esc batal".to_string();
     }
     if app.import_dialog.is_some() {
         return "Ctrl+S/F5 import · Enter baris baru · Esc batal".to_string();
+    }
+    if app.export_dialog.is_some() {
+        return "Enter/c copy · j/k scroll · Esc tutup".to_string();
     }
     if let Some(dialog) = &app.move_dialog {
         return if dialog.creating {
@@ -851,19 +914,22 @@ fn hints(app: &App) -> String {
         }
         PaneMode::Editing(_) => "Esc simpan · Tab berikutnya · Ctrl+S kirim".to_string(),
         PaneMode::Loading => "Esc batalkan".to_string(),
-        PaneMode::Normal => match app.focus {
-            Focus::Sidebar => "Enter buka/lipat · ←/→ · g pindah · d hapus".to_string(),
-            Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
-            Focus::Url => "i edit · m method · Ctrl+S kirim".to_string(),
-            Focus::Sections => "←/→ pilih bagian · Enter konten".to_string(),
-            Focus::RequestContent => match app.pane().section {
-                RequestSection::Params | RequestSection::Headers => {
-                    "a tambah · d hapus · Space aktif · i edit".to_string()
-                }
-                RequestSection::Body => "i edit · j/k scroll".to_string(),
-            },
-            Focus::Response => "j/k scroll · PgUp/PgDn · w wrap · h/l geser".to_string(),
-        },
+        PaneMode::Normal => {
+            let base = match app.focus {
+                Focus::Sidebar => "Enter buka/lipat · ←/→ · g pindah · d hapus".to_string(),
+                Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
+                Focus::Url => "i edit · m method · y copy · E export · Ctrl+S kirim".to_string(),
+                Focus::Sections => "←/→ pilih bagian · Enter konten".to_string(),
+                Focus::RequestContent => match app.pane().section {
+                    RequestSection::Params | RequestSection::Headers => {
+                        "a tambah · d hapus · Space aktif · i edit".to_string()
+                    }
+                    RequestSection::Body => "i edit · y copy · j/k scroll".to_string(),
+                },
+                Focus::Response => "j/k · PgUp/PgDn · w wrap · y copy · h/l".to_string(),
+            };
+            format!("{base} · ? help")
+        }
     }
 }
 
@@ -902,7 +968,7 @@ fn format_size(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, MoveDialog};
+    use crate::app::{App, ExportDialog, MoveDialog};
     use crate::model::{Collection, EditTarget, Focus, Method, PaneMode, ResponseData, Row};
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
@@ -1125,6 +1191,39 @@ mod tests {
         let rect = app.hit.response;
         scroll(&mut app, rect.x + 2, rect.y + 2, false);
         assert!(app.pane().response_scroll > 0);
+    }
+
+    #[test]
+    fn renders_help_overlay() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.help_open = true;
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Help · Keybindings"));
+        assert!(text.contains("GLOBAL"));
+        assert!(text.contains("Ctrl+S"));
+    }
+
+    #[test]
+    fn renders_export_dialog() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.export_dialog = Some(ExportDialog {
+            command: "curl -X POST 'https://example.com' \\\n  -d '{}'".to_string(),
+            scroll: 0,
+        });
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Export curl"));
+        assert!(text.contains("curl -X POST"));
     }
 
     #[test]
