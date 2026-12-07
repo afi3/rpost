@@ -594,6 +594,8 @@ pub struct App {
     pub history_open: bool,
     pub history_state: ListState,
     pub history_view_height: u16,
+    pub history_filter: String,
+    pub history_input: Option<Input>,
     pub rename_group: Option<RenameGroupDialog>,
     pub rename_collection: Option<RenameCollectionDialog>,
     store_path: PathBuf,
@@ -639,6 +641,8 @@ impl App {
             history_open: false,
             history_state: ListState::default(),
             history_view_height: 1,
+            history_filter: String::new(),
+            history_input: None,
             rename_group: None,
             rename_collection: None,
             store_path,
@@ -784,17 +788,76 @@ impl App {
 
     fn open_history(&mut self) {
         self.history_open = true;
-        if self.history.is_empty() {
+        self.history_filter.clear();
+        self.history_input = None;
+        let len = self.history_indices().len();
+        if len == 0 {
             self.history_state.select(None);
         } else {
-            self.history_state
-                .select(Some(self.history.len().saturating_sub(1)));
+            self.history_state.select(Some(len - 1));
         }
     }
 
-    fn handle_history(&mut self, key: &KeyEvent) {
+    pub fn history_indices(&self) -> Vec<usize> {
+        let query = self
+            .history_input
+            .as_ref()
+            .map(|input| input.value().to_string())
+            .unwrap_or_else(|| self.history_filter.clone())
+            .trim()
+            .to_lowercase();
+        self.history
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                query.is_empty()
+                    || entry.url.to_lowercase().contains(&query)
+                    || entry.method.as_str().to_lowercase().contains(&query)
+                    || entry
+                        .status
+                        .map(|status| status.to_string().contains(&query))
+                        .unwrap_or(false)
+                    || entry
+                        .error
+                        .as_deref()
+                        .is_some_and(|error| error.to_lowercase().contains(&query))
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn handle_history(&mut self, event: &Event, key: &KeyEvent) {
+        if self.history_input.is_some() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.history_input = None;
+                    self.history_filter.clear();
+                    self.reset_history_selection();
+                }
+                KeyCode::Enter => {
+                    self.history_filter = self
+                        .history_input
+                        .as_ref()
+                        .map(|input| input.value().trim().to_string())
+                        .unwrap_or_default();
+                    self.history_input = None;
+                    self.clamp_history_selection();
+                }
+                _ => {
+                    if let Some(input) = &mut self.history_input {
+                        input.handle_event(event);
+                    }
+                    self.reset_history_selection();
+                }
+            }
+            return;
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Char('H') => self.history_open = false,
+            KeyCode::Char('/') => {
+                self.history_input = Some(Input::new(self.history_filter.clone()));
+                self.reset_history_selection();
+            }
             KeyCode::Up | KeyCode::Char('k') => self.move_history(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_history(1),
             KeyCode::PageUp => {
@@ -806,14 +869,14 @@ impl App {
                 self.move_history(page);
             }
             KeyCode::Home | KeyCode::Char('g') => {
-                if !self.history.is_empty() {
+                if !self.history_indices().is_empty() {
                     self.history_state.select(Some(0));
                 }
             }
             KeyCode::End | KeyCode::Char('G') => {
-                if !self.history.is_empty() {
-                    self.history_state
-                        .select(Some(self.history.len().saturating_sub(1)));
+                let len = self.history_indices().len();
+                if len > 0 {
+                    self.history_state.select(Some(len - 1));
                 }
             }
             KeyCode::Enter => {
@@ -827,20 +890,36 @@ impl App {
         }
     }
 
+    fn reset_history_selection(&mut self) {
+        let len = self.history_indices().len();
+        self.history_state.select((len > 0).then_some(0));
+    }
+
+    fn clamp_history_selection(&mut self) {
+        let len = self.history_indices().len();
+        if len == 0 {
+            self.history_state.select(None);
+        } else {
+            let index = self.history_state.selected().unwrap_or(0).min(len - 1);
+            self.history_state.select(Some(index));
+        }
+    }
+
     fn move_history(&mut self, delta: isize) {
-        if self.history.is_empty() {
+        let len = self.history_indices().len();
+        if len == 0 {
             return;
         }
-        let current = self
-            .history_state
-            .selected()
-            .unwrap_or(self.history.len().saturating_sub(1));
-        let next = (current as isize + delta).clamp(0, self.history.len() as isize - 1);
+        let current = self.history_state.selected().unwrap_or(len - 1);
+        let next = (current as isize + delta).clamp(0, len as isize - 1);
         self.history_state.select(Some(next as usize));
     }
 
-    fn open_history_entry(&mut self, index: usize) {
-        let Some(entry) = self.history.get(index).cloned() else {
+    fn open_history_entry(&mut self, visible_index: usize) {
+        let Some(entry_index) = self.history_indices().get(visible_index).copied() else {
+            return;
+        };
+        let Some(entry) = self.history.get(entry_index).cloned() else {
             return;
         };
         let id = self.next_tab_id;
@@ -863,18 +942,18 @@ impl App {
     }
 
     fn delete_history_entry(&mut self) {
-        let Some(index) = self.history_state.selected() else {
+        let Some(visible_index) = self.history_state.selected() else {
             return;
         };
-        if index >= self.history.len() {
+        let Some(index) = self.history_indices().get(visible_index).copied() else {
             return;
-        }
+        };
         self.history.remove(index);
-        if self.history.is_empty() {
+        let len = self.history_indices().len();
+        if len == 0 {
             self.history_state.select(None);
         } else {
-            self.history_state
-                .select(Some(index.min(self.history.len() - 1)));
+            self.history_state.select(Some(visible_index.min(len - 1)));
         }
         self.persist_history();
     }
@@ -885,11 +964,14 @@ impl App {
             return;
         }
         self.history_open = false;
+        self.history_input = None;
         self.confirm = Some(ConfirmKind::ClearHistory);
     }
 
     fn clear_history(&mut self) {
         self.history.clear();
+        self.history_filter.clear();
+        self.history_input = None;
         self.history_state.select(None);
         self.history_open = false;
         self.persist_history();
@@ -960,7 +1042,7 @@ impl App {
                     return;
                 }
                 if self.history_open {
-                    self.handle_history(key);
+                    self.handle_history(event, key);
                     return;
                 }
                 if self.rename_group.is_some() {
@@ -3587,6 +3669,57 @@ mod tests {
             vec!["a", "c", "b"]
         );
         assert_eq!(pane.param_state.selected(), Some(2));
+    }
+
+    #[test]
+    fn history_filter_maps_visible_selection_and_deletes_original() {
+        let path = temp_path("history-filter");
+        let mut get = history_entry(1);
+        get.method = Method::Get;
+        get.url = "https://alpha.example".to_string();
+        let mut post = history_entry(2);
+        post.method = Method::Post;
+        post.url = "https://beta.example".to_string();
+        let mut app = App::restore(
+            path.clone(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            vec![get, post],
+        );
+
+        app.open_history();
+        app.history_filter = "post".to_string();
+        app.reset_history_selection();
+        assert_eq!(app.history_indices(), vec![1]);
+
+        app.open_history_entry(0);
+        assert_eq!(app.pane().method, Method::Post);
+        assert_eq!(app.pane().url.value(), "https://beta.example");
+
+        app.open_history();
+        app.history_filter = "post".to_string();
+        app.reset_history_selection();
+        app.delete_history_entry();
+        assert_eq!(app.history.len(), 1);
+        assert_eq!(app.history[0].method, Method::Get);
+        let loaded = storage::load_history(&storage::history_path(&path));
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].method, Method::Get);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn history_filter_without_matches_clears_selection() {
+        let mut app = app();
+        app.history = vec![history_entry(1)];
+        app.open_history();
+        app.history_filter = "no-match".to_string();
+        app.reset_history_selection();
+        assert!(app.history_indices().is_empty());
+        assert!(app.history_state.selected().is_none());
     }
 
     #[test]

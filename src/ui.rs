@@ -842,16 +842,46 @@ fn draw_history_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
-    let [list_area, hint_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    let has_filter = app.history_input.is_some() || !app.history_filter.is_empty();
+    let (filter_area, list_area, hint_area) = if has_filter {
+        let areas = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+        (Some(areas[0]), areas[1], areas[2])
+    } else {
+        let areas = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+        (None, areas[0], areas[1])
+    };
     app.history_view_height = list_area.height;
 
-    let items: Vec<ListItem> = if app.history.is_empty() {
-        vec![ListItem::new("Belum ada riwayat request.")]
+    if let Some(filter_area) = filter_area {
+        if let Some(input) = &app.history_input {
+            draw_input_line(frame, filter_area, input, "Cari: ", true);
+        } else {
+            frame.render_widget(
+                Paragraph::new(format!("Filter: {} (Esc hapus)", app.history_filter))
+                    .style(Style::default().fg(Color::DarkGray)),
+                filter_area,
+            );
+        }
+    }
+
+    let indices = app.history_indices();
+    let items: Vec<ListItem> = if indices.is_empty() {
+        let message = if app.history.is_empty() {
+            "Belum ada riwayat request."
+        } else {
+            "Tidak ada riwayat yang cocok."
+        };
+        vec![ListItem::new(message)]
     } else {
-        app.history
+        indices
             .iter()
-            .map(|entry| {
+            .map(|&index| {
+                let entry = &app.history[index];
                 let status = match (entry.status, entry.error.is_some()) {
                     (Some(status), _) => status.to_string(),
                     (None, true) => "ERR".to_string(),
@@ -875,9 +905,15 @@ fn draw_history_popup(frame: &mut Frame, app: &mut App, area: Rect) {
         .highlight_symbol("> ")
         .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan));
     frame.render_stateful_widget(list, list_area, &mut app.history_state);
+    let hint = if app.history_input.is_some() {
+        "Enter terapkan · Esc hapus"
+    } else if !app.history_filter.is_empty() {
+        "Esc hapus filter · / ubah · Enter buka · d hapus"
+    } else {
+        "Enter buka · d hapus · D hapus semua · / cari · Esc/H tutup"
+    };
     frame.render_widget(
-        Paragraph::new("Enter buka · d hapus · D hapus semua · Esc/H tutup")
-            .style(Style::default().fg(Color::DarkGray)),
+        Paragraph::new(hint).style(Style::default().fg(Color::DarkGray)),
         hint_area,
     );
 }
@@ -1132,7 +1168,13 @@ fn hints(app: &App) -> String {
         return "j/k scroll · Esc/? tutup".to_string();
     }
     if app.history_open {
-        return "Enter buka · d hapus · D hapus semua · Esc/H tutup".to_string();
+        if app.history_input.is_some() {
+            return "Enter terapkan · Esc hapus".to_string();
+        }
+        if !app.history_filter.is_empty() {
+            return "Esc hapus filter · / ubah · Enter buka · d hapus".to_string();
+        }
+        return "Enter buka · d hapus · D hapus semua · / cari · Esc/H tutup".to_string();
     }
     if app.save_dialog.is_some() {
         return "Tab ganti field · Enter simpan · Esc batal".to_string();
@@ -1565,6 +1607,42 @@ mod tests {
         assert!(text.contains("Help · Keybindings"));
         assert!(text.contains("GLOBAL"));
         assert!(text.contains("Ctrl+S"));
+    }
+
+    #[test]
+    fn renders_history_filter_and_matching_entry() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        let mut get = HistoryEntry {
+            id: 1,
+            timestamp: 1,
+            method: Method::Get,
+            url: "https://alpha.example".to_string(),
+            params: Vec::new(),
+            headers: Vec::new(),
+            body: String::new(),
+            status: Some(200),
+            duration_ms: Some(1),
+            error: None,
+        };
+        let mut post = get.clone();
+        post.id = 2;
+        post.method = Method::Post;
+        post.url = "https://beta.example".to_string();
+        get.id = 1;
+        app.history = vec![get, post];
+        app.history_open = true;
+        app.history_filter = "post".to_string();
+        app.history_state.select(Some(0));
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Filter: post"));
+        assert!(text.contains("https://beta.example"));
+        assert!(!text.contains("https://alpha.example"));
     }
 
     #[test]

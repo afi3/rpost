@@ -416,6 +416,7 @@ Warna:
 | `I` | Buka dialog import curl |
 | `E` | Buka preview export curl |
 | `H` | Buka/tutup riwayat request |
+| `/` (riwayat) | Cari URL/method/status/error |
 | `y` | Copy URL/body/response sesuai fokus (OSC52) |
 | `?` | Buka/tutup overlay bantuan |
 | `Ctrl+Left` / `Ctrl+Right` | Tab request sebelumnya / berikutnya |
@@ -592,7 +593,9 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Saat response/abort datang, entry yang sama di-update dengan status, durasi, dan error.
 - Maksimal 100 entri; entri tertua dibuang.
 - `H` membuka overlay; entri terbaru terpilih. `j/k`, `PgUp`/`PgDn`, `g`/`G` memilih.
-- `Enter` membuka entry sebagai tab baru bertitel `History`, bertanda tidak dirty, fokus URL; response tidak ikut dipulihkan.
+- `/` membuka input `Cari:`; filter live case-insensitive pada URL, method, status, dan error. `Enter` menyimpan filter, `Esc` menghapus filter; selection pindah ke hasil pertama.
+- `Enter` membuka entry terpilih sebagai tab baru bertitel `History`, bertanda tidak dirty, fokus URL; response tidak ikut dipulihkan. Index yang dipakai adalah index pada daftar hasil filter.
+- `d` menghapus entry asli yang sedang terpilih di daftar hasil filter.
 - `d` menghapus entry terpilih; `D` meminta konfirmasi untuk menghapus semua riwayat; `Esc`/`H` menutup overlay.
 - Daftar disimpan langsung dan atomik ke `history.json` setiap kali request dicatat, selesai, di-abort, atau dihapus. Gagal simpan → banner error.
 - Status belum selesai tampil `—`; request error tampil `ERR`.
@@ -835,7 +838,7 @@ cargo test
 | Reorder baris | Params `page,limit` → `Shift+Down` → `limit,page`; tab dirty |
 | Format body | Body minified → `Ctrl+F` → pretty JSON dan status `Body JSON diformat`; JSON invalid tidak berubah |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
-| History | Kirim request → `H` → status/URL tampil → Enter → tab `History`; restart → entry tetap; `d` menghapus; `D` + `y` menghapus semua |
+| History | Kirim request → `H` → status/URL tampil → `/` filter → Enter → tab `History`; restart → entry tetap; `d` menghapus; `D` + `y` menghapus semua |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
@@ -876,7 +879,7 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] Timeout 30 detik, response non-JSON/binary, dan min-size tidak membuat panic.
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
 - [ ] Tab, builder dirty, tab aktif, expanded group, filter group, dan query sidebar dipulihkan setelah restart.
-- [ ] `H` menampilkan riwayat request dengan status/durasi/URL; Enter membuka tab baru; `d` menghapus entry; `D` menghapus semua setelah konfirmasi; riwayat bertahan setelah restart.
+- [ ] `H` menampilkan riwayat request dengan status/durasi/URL; `/` memfilter riwayat; Enter membuka tab baru; `d` menghapus entry; `D` menghapus semua setelah konfirmasi; riwayat bertahan setelah restart.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
 - [ ] Klik URL/tab request/tab section/baris tabel/group sidebar dan wheel response bekerja.
 - [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.
