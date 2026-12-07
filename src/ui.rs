@@ -1650,6 +1650,41 @@ mod tests {
     }
 
     #[test]
+    fn mouse_drag_reorders_tabs() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.new_tab();
+        app.new_tab();
+        let _ = render_text(&mut app, 120, 34);
+        let first = app.hit.pane_tabs[0].0;
+        let third = app.hit.pane_tabs[2].0;
+        let center =
+            |rect: ratatui::layout::Rect| (rect.x + rect.width / 2, rect.y + rect.height / 2);
+        let (x0, y0) = center(first);
+        let (x2, y2) = center(third);
+        let event = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        app.handle_mouse(event(MouseEventKind::Down(MouseButton::Left), x0, y0));
+        app.handle_mouse(event(MouseEventKind::Drag(MouseButton::Left), x2, y2));
+        app.handle_mouse(event(MouseEventKind::Up(MouseButton::Left), x2, y2));
+
+        assert_eq!(app.active_tab, 2);
+        assert_eq!(
+            app.tabs.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![1, 2, 0]
+        );
+    }
+
+    #[test]
     fn renders_close_other_tabs_confirmation() {
         let mut app = App::new(
             PathBuf::from("/tmp/rpost-unused.json"),

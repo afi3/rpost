@@ -602,6 +602,7 @@ pub struct App {
     pending_save: Option<Collection>,
     next_tab_id: u64,
     next_history_id: u64,
+    drag_tab: Option<usize>,
     pub hit: HitAreas,
 }
 
@@ -649,6 +650,7 @@ impl App {
             pending_save: None,
             next_tab_id: 1,
             next_history_id: 1,
+            drag_tab: None,
             hit: HitAreas::default(),
         };
         app.select_first_sidebar_row();
@@ -1170,12 +1172,35 @@ impl App {
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.drag_tab = None;
                 self.commit_active_edit();
                 self.handle_click(mouse.column, mouse.row);
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.handle_tab_drag(mouse.column, mouse.row)
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.drag_tab = None,
             MouseEventKind::ScrollUp => self.handle_wheel(mouse.column, mouse.row, -1),
             MouseEventKind::ScrollDown => self.handle_wheel(mouse.column, mouse.row, 1),
             _ => {}
+        }
+    }
+
+    fn handle_tab_drag(&mut self, column: u16, row: u16) {
+        if self.drag_tab.is_none() {
+            return;
+        }
+        let position = Position { x: column, y: row };
+        if let Some((_, index)) = self
+            .hit
+            .pane_tabs
+            .iter()
+            .find(|(rect, _)| rect.contains(position))
+            .cloned()
+            && index != self.active_tab
+        {
+            self.move_tab_to(index);
+            self.drag_tab = Some(index);
         }
     }
 
@@ -1215,6 +1240,7 @@ impl App {
         {
             if index < self.tabs.len() {
                 self.active_tab = index;
+                self.drag_tab = Some(index);
             }
             return;
         }
@@ -3039,6 +3065,16 @@ impl App {
         self.active_tab = index.min(self.tabs.len() - 1);
     }
 
+    fn move_tab_to(&mut self, target: usize) {
+        if target >= self.tabs.len() || target == self.active_tab {
+            return;
+        }
+        let tab = self.tabs.remove(self.active_tab);
+        self.tabs.insert(target, tab);
+        self.active_tab = target;
+        self.status = Some(StatusMessage::info("Tab dipindah"));
+    }
+
     fn move_tab(&mut self, delta: isize) {
         let len = self.tabs.len();
         if len <= 1 {
@@ -3209,6 +3245,7 @@ RESPONSE
 
 MOUSE
   Klik             Fokus/aksi pada elemen
+  Drag tab         Geser urutan tab
   Wheel            Scroll sidebar/tabel/body/response
 ";
 
@@ -3731,6 +3768,22 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn move_tab_to_reorders_at_target_index() {
+        let mut app = app();
+        app.new_tab();
+        app.new_tab();
+        app.active_tab = 0;
+        app.move_tab_to(2);
+
+        assert_eq!(app.active_tab, 2);
+        assert_eq!(
+            app.tabs.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![1, 2, 0]
+        );
+        assert_eq!(app.status.as_ref().unwrap().text, "Tab dipindah");
     }
 
     #[test]
