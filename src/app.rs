@@ -23,7 +23,7 @@ use crate::model::{
     Col, Collection, ConfirmKind, DEFAULT_GROUP, EditTarget, Focus, Method, PaneMode,
     RequestSection, ResponseData, ResponseView, Row, SaveField, StatusMessage, now_ms,
 };
-use crate::storage;
+use crate::storage::{self, Session, SessionPane};
 
 const MAX_SAVE_NAME: usize = 80;
 
@@ -160,6 +160,42 @@ impl RequestPane {
         let mut pane = Self::blank(id);
         pane.apply_collection(collection);
         pane
+    }
+
+    fn from_session(id: u64, saved: SessionPane) -> Self {
+        let mut pane = Self::blank(id);
+        pane.method = saved.method;
+        pane.url = Input::new(saved.url);
+        pane.params = saved.params;
+        pane.headers = saved.headers;
+        pane.body = textarea_from_text(&saved.body);
+        pane.group = if saved.group.trim().is_empty() {
+            DEFAULT_GROUP.to_string()
+        } else {
+            saved.group
+        };
+        pane.current_name = saved.current_name.filter(|name| !name.trim().is_empty());
+        pane.draft_title = saved.draft_title.filter(|title| !title.trim().is_empty());
+        pane.section = saved.section;
+        pane.dirty = saved.dirty;
+        *pane.param_state.selected_mut() = (!pane.params.is_empty()).then_some(0);
+        *pane.header_state.selected_mut() = (!pane.headers.is_empty()).then_some(0);
+        pane
+    }
+
+    fn to_session_pane(&self) -> SessionPane {
+        SessionPane {
+            method: self.method,
+            url: self.url.value().to_string(),
+            params: self.params.clone(),
+            headers: self.headers.clone(),
+            body: self.body_text(),
+            group: self.group.clone(),
+            current_name: self.current_name.clone(),
+            draft_title: self.draft_title.clone(),
+            section: self.section,
+            dirty: self.dirty,
+        }
     }
 
     fn apply_collection(&mut self, collection: Collection) {
@@ -571,6 +607,78 @@ impl App {
         };
         app.select_first_sidebar_row();
         app
+    }
+
+    pub fn restore(
+        store_path: PathBuf,
+        collections: Vec<Collection>,
+        groups: Vec<String>,
+        warning: Option<String>,
+        session: Option<Session>,
+    ) -> Self {
+        let mut app = Self::new(store_path, collections, groups, warning);
+        let Some(session) = session else {
+            return app;
+        };
+
+        let Session {
+            active_tab,
+            tabs,
+            expanded_groups,
+            group_filter,
+            sidebar_query,
+            ..
+        } = session;
+        if !tabs.is_empty() {
+            app.tabs = tabs
+                .into_iter()
+                .enumerate()
+                .map(|(index, pane)| RequestPane::from_session(index as u64, pane))
+                .collect();
+            app.next_tab_id = app.tabs.len() as u64;
+            app.active_tab = active_tab.min(app.tabs.len() - 1);
+        }
+        let names: BTreeSet<String> = app
+            .collections
+            .iter()
+            .map(|collection| collection.name.clone())
+            .collect();
+        for pane in &mut app.tabs {
+            if let Some(name) = pane.current_name.as_deref()
+                && !names.contains(name)
+            {
+                pane.current_name = None;
+                pane.dirty = true;
+            }
+        }
+        let groups: BTreeSet<String> = app.all_groups().into_iter().collect();
+        if let Some(expanded) = expanded_groups {
+            app.expanded_groups = expanded
+                .into_iter()
+                .filter(|group| groups.contains(group))
+                .collect();
+        }
+        app.group_filter = group_filter.filter(|group| groups.contains(group));
+        app.sidebar_query = sidebar_query;
+        app.sidebar_input = None;
+        app.sidebar_state = ListState::default();
+        app.select_first_sidebar_row();
+        app
+    }
+
+    pub fn to_session(&self) -> Session {
+        Session {
+            version: 1,
+            active_tab: self.active_tab,
+            tabs: self.tabs.iter().map(RequestPane::to_session_pane).collect(),
+            expanded_groups: Some(self.expanded_groups.iter().cloned().collect()),
+            group_filter: self.group_filter.clone(),
+            sidebar_query: self.sidebar_query.clone(),
+        }
+    }
+
+    pub fn save_session(&self) -> anyhow::Result<()> {
+        storage::save_session(&storage::session_path(&self.store_path), &self.to_session())
     }
 
     pub fn pane(&self) -> &RequestPane {
@@ -3051,6 +3159,129 @@ mod tests {
         app.request_delete_group("Demo");
         assert!(app.confirm.is_none());
         assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn restores_session_tabs_and_sidebar_state() {
+        let path = temp_path("restore-session");
+        let session = Session {
+            version: 1,
+            active_tab: 5,
+            tabs: vec![
+                SessionPane {
+                    method: Method::Get,
+                    url: "https://one.example".to_string(),
+                    params: Vec::new(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    group: "Demo".to_string(),
+                    current_name: Some("Alpha".to_string()),
+                    draft_title: None,
+                    section: RequestSection::Params,
+                    dirty: false,
+                },
+                SessionPane {
+                    method: Method::Post,
+                    url: "https://two.example".to_string(),
+                    params: Vec::new(),
+                    headers: Vec::new(),
+                    body: "{\"x\":1}".to_string(),
+                    group: "Other".to_string(),
+                    current_name: None,
+                    draft_title: Some("Draft".to_string()),
+                    section: RequestSection::Body,
+                    dirty: true,
+                },
+            ],
+            expanded_groups: Some(vec!["Demo".to_string(), "Missing".to_string()]),
+            group_filter: Some("Demo".to_string()),
+            sidebar_query: String::new(),
+        };
+        let app = App::restore(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string(), "Empty".to_string()],
+            None,
+            Some(session),
+        );
+
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.pane().method, Method::Post);
+        assert_eq!(app.pane().url.value(), "https://two.example");
+        assert_eq!(app.pane().body_text(), "{\"x\":1}");
+        assert_eq!(app.pane().title(), "Draft");
+        assert!(app.pane().dirty);
+        assert!(app.expanded_groups.contains("Demo"));
+        assert!(!app.expanded_groups.contains("Missing"));
+        assert_eq!(app.group_filter.as_deref(), Some("Demo"));
+        assert_eq!(app.focus, Focus::Sidebar);
+
+        app.save_session().unwrap();
+        let loaded = storage::load_session(&storage::session_path(&path));
+        let saved = loaded.session.unwrap();
+        assert_eq!(saved.tabs.len(), 2);
+        assert_eq!(saved.active_tab, 1);
+        assert_eq!(saved.tabs[1].body, "{\"x\":1}");
+        assert!(saved.tabs[1].dirty);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn restore_clears_deleted_collection_name_and_marks_dirty() {
+        let session = Session {
+            version: 1,
+            active_tab: 0,
+            tabs: vec![SessionPane {
+                method: Method::Get,
+                url: "https://stale.example".to_string(),
+                params: Vec::new(),
+                headers: Vec::new(),
+                body: String::new(),
+                group: "General".to_string(),
+                current_name: Some("Gone".to_string()),
+                draft_title: None,
+                section: RequestSection::Params,
+                dirty: false,
+            }],
+            expanded_groups: None,
+            group_filter: None,
+            sidebar_query: String::new(),
+        };
+        let app = App::restore(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(session),
+        );
+
+        assert!(app.pane().current_name.is_none());
+        assert!(app.pane().dirty);
+        assert_eq!(app.pane().title(), "New request");
+    }
+
+    #[test]
+    fn empty_session_falls_back_to_blank_tab() {
+        let session = Session {
+            version: 1,
+            active_tab: 9,
+            tabs: Vec::new(),
+            expanded_groups: None,
+            group_filter: None,
+            sidebar_query: String::new(),
+        };
+        let app = App::restore(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some(session),
+        );
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.pane().title(), "New request");
     }
 
     #[test]

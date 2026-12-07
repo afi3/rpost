@@ -24,6 +24,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Navigasi keyboard penuh, ditambah klik dan scroll mouse pada elemen utama.
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
 - Penanda tab dirty, konfirmasi tutup/keluar, dan duplikasi tab.
+- Session restore: tab, builder yang belum disimpan, tab aktif, expanded group, filter group, dan query sidebar dipulihkan saat start.
 - Copy URL/body/response via OSC52 dan overlay bantuan `?`.
 
 ### 1.2 Non-goals (jangan diimplementasikan)
@@ -618,13 +619,51 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 - File tidak ada → daftar kosong, bukan error.
 - JSON tidak valid / schema tidak cocok / `version != 1` → rename ke `collections.json.corrupt-<epoch_ms>`, mulai kosong, banner error berisi path backup.
 
-### 8.4 Save (atomik)
+### 8.4 Save koleksi (atomik)
 
 1. `create_dir_all(parent)`.
 2. Tulis `collections.json.tmp` dengan `serde_json::to_vec_pretty`.
 3. `sync_all()`.
 4. `rename` ke path final.
 5. Gagal → hapus `.tmp` jika ada, banner error.
+
+### 8.5 Session file
+
+- Path: `session.json` di direktori yang sama dengan file collections, termasuk saat `RP_CONFIG` menunjuk file lain.
+- Schema:
+
+```json
+{
+  "version": 1,
+  "active_tab": 1,
+  "tabs": [
+    {
+      "method": "POST",
+      "url": "https://api.example.com/items",
+      "params": [{ "key": "page", "value": "1", "enabled": true }],
+      "headers": [{ "key": "Accept", "value": "application/json", "enabled": true }],
+      "body": "{\"name\":\"baru\"}",
+      "group": "Demo",
+      "current_name": null,
+      "draft_title": "Draft",
+      "section": "Body",
+      "dirty": true
+    }
+  ],
+  "expanded_groups": ["Demo"],
+  "group_filter": "Demo",
+  "sidebar_query": ""
+}
+```
+
+- Yang disimpan hanya builder + state UI. Response, loading, cursor, mode editing, dan overlay tidak disimpan.
+- `current_name` yang tidak lagi ada di collections dihapus dan tab ditandai dirty; `draft_title` dipertahankan.
+- `active_tab` di-clamp ke jumlah tab. Session tanpa tab → satu tab blank.
+- `expanded_groups` disaring ke group yang masih ada; `group_filter` yang hilang → `None`; field `expanded_groups` tidak ada → semua group terbuka.
+- File hilang → mulai tanpa session, bukan error.
+- JSON tidak valid / `version != 1` → rename ke `session.json.corrupt-<epoch_ms>`, mulai blank, warning digabung dengan warning collections.
+- Save session memakai pola atomik §8.4 dan dilakukan setelah event loop berhenti (keluar normal atau `Ctrl+C`). Gagal simpan → peringatan stderr setelah terminal direstore.
+- `session.json` bukan sumber koleksi; perubahan koleksi tetap disimpan ke `collections.json`.
 
 ---
 
@@ -705,9 +744,9 @@ cargo test
 
 | Modul | Kasus |
 |---|---|
-| `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp` |
+| `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty |
 | `curl` | Import: `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
@@ -735,6 +774,7 @@ cargo test
 | Tab safety | Edit → judul `*`; `x`/`q` meminta konfirmasi; `D` menduplikasi tab |
 | Sidebar search | `/` → `beta` → Enter → hanya Beta; Esc → semua group kembali |
 | Group manage | `r` rename → semua collection pindah nama; `d` pada group kosong → konfirmasi hapus |
+| Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
@@ -772,6 +812,7 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] `Esc` saat loading meng-abort hanya tab aktif.
 - [ ] Timeout 30 detik, response non-JSON/binary, dan min-size tidak membuat panic.
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
+- [ ] Tab, builder dirty, tab aktif, expanded group, filter group, dan query sidebar dipulihkan setelah restart.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
 - [ ] Klik URL/tab request/tab section/baris tabel/group sidebar dan wheel response bekerja.
 - [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.

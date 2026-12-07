@@ -25,11 +25,18 @@ async fn main() -> anyhow::Result<()> {
     let client = http::build_client()?;
     let store_path = storage::default_path();
     let loaded = storage::load(&store_path);
-    let mut app = App::new(
+    let loaded_session = storage::load_session(&storage::session_path(&store_path));
+    let warning = match (loaded.warning, loaded_session.warning) {
+        (Some(store), Some(session)) => Some(format!("{store}; {session}")),
+        (Some(message), None) | (None, Some(message)) => Some(message),
+        (None, None) => None,
+    };
+    let mut app = App::restore(
         store_path,
         loaded.collections,
         loaded.groups,
-        loaded.warning,
+        warning,
+        loaded_session.session,
     );
 
     let mut terminal = match ratatui::try_init() {
@@ -50,8 +57,12 @@ async fn main() -> anyhow::Result<()> {
     }));
 
     let result = run(&mut terminal, &client, &mut app).await;
+    let session_result = app.save_session();
     let _ = execute!(stdout(), DisableBracketedPaste, DisableMouseCapture);
     ratatui::restore();
+    if let Err(err) = session_result {
+        eprintln!("Peringatan: gagal menyimpan session: {err:#}");
+    }
     result
 }
 

@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Collection, default_group, now_ms};
+use crate::model::{Collection, Method, RequestSection, Row, default_group, now_ms};
 
 const FILE_NAME: &str = "collections.json";
+const SESSION_FILE: &str = "session.json";
 const VERSION: u32 = 1;
+const SESSION_VERSION: u32 = 1;
 
 #[derive(Serialize)]
 struct StoreRef<'a> {
@@ -30,6 +32,54 @@ pub struct LoadedStore {
     pub groups: Vec<String>,
     pub collections: Vec<Collection>,
     pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionPane {
+    #[serde(default)]
+    pub method: Method,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub params: Vec<Row>,
+    #[serde(default)]
+    pub headers: Vec<Row>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub current_name: Option<String>,
+    #[serde(default)]
+    pub draft_title: Option<String>,
+    #[serde(default)]
+    pub section: RequestSection,
+    #[serde(default)]
+    pub dirty: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub version: u32,
+    #[serde(default)]
+    pub active_tab: usize,
+    #[serde(default)]
+    pub tabs: Vec<SessionPane>,
+    #[serde(default)]
+    pub expanded_groups: Option<Vec<String>>,
+    #[serde(default)]
+    pub group_filter: Option<String>,
+    #[serde(default)]
+    pub sidebar_query: String,
+}
+
+pub struct LoadedSession {
+    pub session: Option<Session>,
+    pub warning: Option<String>,
+}
+
+pub fn session_path(store_path: &Path) -> PathBuf {
+    store_path.with_file_name(SESSION_FILE)
 }
 
 pub fn default_path() -> PathBuf {
@@ -104,7 +154,57 @@ pub fn save(path: &Path, collections: &[Collection], groups: &[String]) -> Resul
         collections: &cleaned,
     })
     .context("gagal serialisasi koleksi")?;
+    write_atomic(path, &data)
+}
 
+pub fn save_session(path: &Path, session: &Session) -> Result<()> {
+    let data = serde_json::to_vec_pretty(session).context("gagal serialisasi session")?;
+    write_atomic(path, &data)
+}
+
+pub fn load_session(path: &Path) -> LoadedSession {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedSession {
+                session: None,
+                warning: None,
+            };
+        }
+        Err(err) => {
+            return LoadedSession {
+                session: None,
+                warning: Some(format!("Gagal membaca {}: {err}", path.display())),
+            };
+        }
+    };
+
+    match serde_json::from_str::<Session>(&text) {
+        Ok(session) if session.version == SESSION_VERSION => LoadedSession {
+            session: Some(session),
+            warning: None,
+        },
+        Ok(session) => {
+            let warning = corrupt_session(
+                path,
+                format!("Versi session {} tidak didukung", session.version),
+            );
+            LoadedSession {
+                session: None,
+                warning: Some(warning),
+            }
+        }
+        Err(err) => {
+            let warning = corrupt_session(path, format!("File session tidak valid: {err}"));
+            LoadedSession {
+                session: None,
+                warning: Some(warning),
+            }
+        }
+    }
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -117,7 +217,7 @@ pub fn save(path: &Path, collections: &[Collection], groups: &[String]) -> Resul
     let result = (|| -> Result<()> {
         let mut file =
             fs::File::create(&tmp).with_context(|| format!("gagal membuat {}", tmp.display()))?;
-        file.write_all(&data)?;
+        file.write_all(data)?;
         file.sync_all()?;
         fs::rename(&tmp, path).with_context(|| {
             format!("gagal memindahkan {} ke {}", tmp.display(), path.display())
@@ -129,6 +229,14 @@ pub fn save(path: &Path, collections: &[Collection], groups: &[String]) -> Resul
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+fn corrupt_session(path: &Path, reason: String) -> String {
+    let backup = backup_path(path);
+    match fs::rename(path, &backup) {
+        Ok(()) => format!("{reason}; dibackup ke {}", backup.display()),
+        Err(err) => format!("{reason}; gagal membuat backup: {err}"),
+    }
 }
 
 fn corrupt(path: &Path, reason: String) -> LoadedStore {
@@ -419,6 +527,107 @@ mod tests {
         let path = dir.join("a").join("b").join("collections.json");
         save(&path, &[sample("nested")], &["General".to_string()]).unwrap();
         assert!(path.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+    fn sample_session() -> Session {
+        Session {
+            version: 1,
+            active_tab: 1,
+            tabs: vec![
+                SessionPane {
+                    method: Method::Get,
+                    url: "https://one.example".to_string(),
+                    params: vec![Row {
+                        key: "q".to_string(),
+                        value: "rust".to_string(),
+                        enabled: true,
+                    }],
+                    headers: Vec::new(),
+                    body: String::new(),
+                    group: "Demo".to_string(),
+                    current_name: Some("One".to_string()),
+                    draft_title: None,
+                    section: RequestSection::Params,
+                    dirty: false,
+                },
+                SessionPane {
+                    method: Method::Post,
+                    url: "https://two.example".to_string(),
+                    params: Vec::new(),
+                    headers: vec![Row {
+                        key: "Accept".to_string(),
+                        value: "application/json".to_string(),
+                        enabled: true,
+                    }],
+                    body: "{\"draft\":true}".to_string(),
+                    group: "General".to_string(),
+                    current_name: None,
+                    draft_title: Some("Draft".to_string()),
+                    section: RequestSection::Body,
+                    dirty: true,
+                },
+            ],
+            expanded_groups: Some(vec!["Demo".to_string()]),
+            group_filter: Some("Demo".to_string()),
+            sidebar_query: "one".to_string(),
+        }
+    }
+
+    #[test]
+    fn session_roundtrip_preserves_tabs_and_state() {
+        let dir = temp_dir("session-roundtrip");
+        let store = dir.join("collections.json");
+        let path = session_path(&store);
+        assert_eq!(path, dir.join("session.json"));
+
+        save_session(&path, &sample_session()).unwrap();
+        assert!(!dir.join("session.json.tmp").exists());
+        let loaded = load_session(&path);
+
+        assert!(loaded.warning.is_none());
+        let session = loaded.session.unwrap();
+        assert_eq!(session.version, 1);
+        assert_eq!(session.active_tab, 1);
+        assert_eq!(session.tabs.len(), 2);
+        assert_eq!(session.tabs[1].method, Method::Post);
+        assert_eq!(session.tabs[1].body, "{\"draft\":true}");
+        assert_eq!(session.tabs[1].draft_title.as_deref(), Some("Draft"));
+        assert!(session.tabs[1].dirty);
+        assert_eq!(session.tabs[0].params.len(), 1);
+        assert_eq!(session.expanded_groups, Some(vec!["Demo".to_string()]));
+        assert_eq!(session.group_filter.as_deref(), Some("Demo"));
+        assert_eq!(session.sidebar_query, "one");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_session_loads_without_warning() {
+        let dir = temp_dir("session-missing");
+        let loaded = load_session(&dir.join("session.json"));
+        assert!(loaded.session.is_none());
+        assert!(loaded.warning.is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn invalid_session_is_backed_up_and_ignored() {
+        let dir = temp_dir("session-corrupt");
+        let path = dir.join("session.json");
+        fs::write(&path, b"not json").unwrap();
+
+        let loaded = load_session(&path);
+        assert!(loaded.session.is_none());
+        let warning = loaded.warning.unwrap();
+        assert!(warning.contains("tidak valid"));
+        assert!(!path.exists());
+        assert!(fs::read_dir(&dir).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("session.json.corrupt-")
+        }));
+
         let _ = fs::remove_dir_all(dir);
     }
 }
