@@ -247,6 +247,22 @@ impl StatusMessage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResponseView {
+    #[default]
+    Body,
+    Headers,
+}
+
+impl ResponseView {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Body => 0,
+            Self::Headers => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ResponseData {
     pub status: Option<u16>,
@@ -256,7 +272,18 @@ pub struct ResponseData {
     pub rendered: String,
     pub is_json: bool,
     pub is_binary: bool,
+    pub headers: Vec<(String, String)>,
     pub error: Option<String>,
+}
+
+impl ResponseData {
+    pub fn headers_text(&self) -> String {
+        self.headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 pub fn now_ms() -> u64 {

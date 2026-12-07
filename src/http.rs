@@ -78,6 +78,16 @@ pub async fn execute(client: &Client, spec: RequestSpec) -> ResponseData {
     };
 
     let status = response.status().as_u16();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
@@ -115,6 +125,7 @@ pub async fn execute(client: &Client, spec: RequestSpec) -> ResponseData {
             duration_ms,
             size_bytes: bytes.len(),
             truncated,
+            headers,
             error: Some(error),
             ..ResponseData::default()
         };
@@ -129,6 +140,7 @@ pub async fn execute(client: &Client, spec: RequestSpec) -> ResponseData {
         rendered: view.rendered,
         is_json: view.is_json,
         is_binary: view.is_binary,
+        headers,
         error: None,
     }
 }
@@ -461,6 +473,9 @@ mod tests {
         assert!(data.error.is_none());
         assert!(data.is_json);
         assert!(data.rendered.contains("\"a\": 1"));
+        assert!(data.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-type") && value == "application/json"
+        }));
         assert_eq!(data.size_bytes, 7);
         handle.join().unwrap();
     }

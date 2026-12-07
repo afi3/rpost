@@ -9,7 +9,8 @@ use tui_input::Input;
 
 use crate::app::{App, HELP_TEXT, HitAreas, RequestPane, SidebarRow, TableHit};
 use crate::model::{
-    Col, ConfirmKind, EditTarget, Focus, PaneMode, RequestSection, SaveField, StatusLevel,
+    Col, ConfirmKind, EditTarget, Focus, PaneMode, RequestSection, ResponseView, SaveField,
+    StatusLevel,
 };
 
 const MIN_TERMINAL_WIDTH: u16 = 60;
@@ -532,11 +533,65 @@ fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, area);
 
     let spinner_tick = app.spinner_tick;
+    let view = app.pane().response_view;
     app.hit.response = area;
+
+    let [meta_area, tabs_area, content_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+
+    let labels = ["Body", "Headers"];
+    let mut x = tabs_area.x;
+    for (index, label) in labels.iter().enumerate() {
+        let width = label.chars().count() as u16;
+        if width == 0 || x >= tabs_area.x.saturating_add(tabs_area.width) {
+            break;
+        }
+        let visible = width.min(
+            tabs_area
+                .x
+                .saturating_add(tabs_area.width)
+                .saturating_sub(x),
+        );
+        let response_view = if index == 0 {
+            ResponseView::Body
+        } else {
+            ResponseView::Headers
+        };
+        app.hit.response_tabs.push((
+            Rect {
+                x,
+                y: tabs_area.y,
+                width: visible,
+                height: 1,
+            },
+            response_view,
+        ));
+        x = x.saturating_add(width).saturating_add(3);
+    }
+    let tabs = Tabs::new(labels)
+        .select(view.index())
+        .divider(" | ")
+        .style(if focused {
+            Style::default().fg(Color::Cyan)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        })
+        .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan));
+    frame.render_widget(tabs, tabs_area);
+
     let pane = app.pane_mut();
-    let [meta_area, body_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
-    pane.response_view_height = body_area.height;
+    let (content_area, prompt_area) = if pane.search_input.is_some() {
+        let [content, prompt] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(content_area);
+        (content, Some(prompt))
+    } else {
+        (content_area, None)
+    };
+    pane.response_view_height = content_area.height;
 
     let loading = matches!(pane.mode, PaneMode::Loading);
     let (meta, color) = if loading {
@@ -577,23 +632,65 @@ fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
                     .style(Style::default().fg(Color::Red))
                     .wrap(Wrap { trim: false })
                     .scroll((pane.response_scroll, 0)),
-                body_area,
+                content_area,
             );
+        } else if pane.response_view == ResponseView::Headers {
+            let headers = response.headers_text();
+            if headers.is_empty() {
+                frame.render_widget(
+                    Paragraph::new("Tidak ada header").style(Style::default().fg(Color::DarkGray)),
+                    content_area,
+                );
+            } else {
+                let mut paragraph =
+                    Paragraph::new(headers).scroll((pane.response_scroll, pane.response_hscroll));
+                if pane.response_wrap {
+                    paragraph = paragraph.wrap(Wrap { trim: false });
+                }
+                frame.render_widget(paragraph, content_area);
+            }
+        } else if let Some(search) = &pane.search {
+            let current = search.matches.get(search.current).copied();
+            let lines: Vec<Line> = response
+                .rendered
+                .lines()
+                .enumerate()
+                .map(|(index, line)| {
+                    let style = if current == Some(index) {
+                        Style::default().fg(Color::Black).bg(Color::Yellow)
+                    } else if search.matches.binary_search(&index).is_ok() {
+                        Style::default().bg(Color::DarkGray)
+                    } else {
+                        Style::default()
+                    };
+                    Line::from(Span::styled(line, style))
+                })
+                .collect();
+            let mut paragraph =
+                Paragraph::new(lines).scroll((pane.response_scroll, pane.response_hscroll));
+            if pane.response_wrap {
+                paragraph = paragraph.wrap(Wrap { trim: false });
+            }
+            frame.render_widget(paragraph, content_area);
         } else {
             let mut paragraph = Paragraph::new(response.rendered.as_str())
                 .scroll((pane.response_scroll, pane.response_hscroll));
             if pane.response_wrap {
                 paragraph = paragraph.wrap(Wrap { trim: false });
             }
-            frame.render_widget(paragraph, body_area);
+            frame.render_widget(paragraph, content_area);
         }
     } else {
         frame.render_widget(
             Paragraph::new("Ctrl+S untuk mengirim request")
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(Color::DarkGray)),
-            body_area,
+            content_area,
         );
+    }
+
+    if let (Some(input), Some(prompt_area)) = (&pane.search_input, prompt_area) {
+        draw_input_line(frame, prompt_area, input, "Cari: ", true);
     }
 }
 
@@ -885,6 +982,9 @@ fn border_style(focused: bool) -> Style {
 }
 
 fn hints(app: &App) -> String {
+    if app.pane().search_input.is_some() {
+        return "Enter cari · Esc batal".to_string();
+    }
     if app.help_open {
         return "j/k scroll · Esc/? tutup".to_string();
     }
@@ -926,7 +1026,7 @@ fn hints(app: &App) -> String {
                     }
                     RequestSection::Body => "i edit · y copy · j/k scroll".to_string(),
                 },
-                Focus::Response => "j/k · PgUp/PgDn · w wrap · y copy · h/l".to_string(),
+                Focus::Response => "j/k · w wrap · v headers · / cari · n/N · y copy".to_string(),
             };
             format!("{base} · ? help")
         }
@@ -1191,6 +1291,43 @@ mod tests {
         let rect = app.hit.response;
         scroll(&mut app, rect.x + 2, rect.y + 2, false);
         assert!(app.pane().response_scroll > 0);
+    }
+
+    #[test]
+    fn renders_response_headers_view() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.pane_mut().response_view = ResponseView::Headers;
+        app.pane_mut().response = Some(ResponseData {
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            ..ResponseData::default()
+        });
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Headers"));
+        assert!(text.contains("Content-Type: application/json"));
+    }
+
+    #[test]
+    fn renders_response_search_prompt() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.pane_mut().response = Some(ResponseData {
+            rendered: "alpha\nbeta".to_string(),
+            ..ResponseData::default()
+        });
+        app.pane_mut().search_input = Some(Input::new("alpha".to_string()));
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Cari:"));
     }
 
     #[test]

@@ -17,7 +17,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Koleksi tersimpan dalam **group**; sidebar berbentuk pohon group → collection dan bisa difilter per group.
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`.
 - Request builder: URL, query params, headers, raw JSON body.
-- Response viewer: status, waktu, ukuran, body JSON/teks/binary.
+- Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
 - Koleksi: simpan, muat, timpa, hapus, pilih group, dan pindah group langsung dari sidebar.
 - Group kosong tetap ditampilkan dan disimpan.
 - Import perintah `curl` satu baris ke tab baru.
@@ -33,7 +33,6 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Import/export Postman/OpenAPI, folder bertingkat, riwayat request.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
 - Syntax highlighting, plugin, pengaturan UI.
-- Response headers ditampilkan (hanya status/time/size/body).
 
 ---
 
@@ -131,8 +130,11 @@ struct ResponseData {
     rendered: String,
     is_json: bool,
     is_binary: bool,
+    headers: Vec<(String, String)>,
     error: Option<String>,
 }
+enum ResponseView { Body, Headers }
+struct ResponseSearch { query: String, matches: Vec<usize>, current: usize }
 ```
 
 ### 4.2 RequestPane (satu tab request)
@@ -162,6 +164,9 @@ struct RequestPane {
     response_view_height: u16,
     body_scroll: u16,
     body_view_height: u16,
+    response_view: ResponseView,
+    search: Option<ResponseSearch>,
+    search_input: Option<Input>,
 }
 ```
 
@@ -343,6 +348,9 @@ Root (vertical):        [ Min(0) body, Length(1) footer ]
 - Bagian request: `Params | Headers | Body`.
 - Tabel Params/Headers: `[ Length(3) enabled ][ Percentage(40) key ][ Min(0) value ]`.
 - Response meta: `200 · 4 ms · 52 B · JSON` atau `ERROR · 30001 ms`.
+- Response tab: `Body | Headers`; tab aktif di-highlight.
+- Body: scroll vertikal/horizontal; wrap toggle; pencarian baris dengan prompt `Cari:` di bawah body.
+- Headers: daftar `Name: Value` dari response, scroll vertikal/horizontal, wrap toggle.
 - Saat loading: response lama tetap tampil; meta `⠋ Mengirim…`.
 - Footer: status di kiri, hint kunci di kanan.
 - Popup:
@@ -420,6 +428,10 @@ Warna:
 | Response | `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Scroll vertikal |
 | Response | `h`/`l` | Scroll horizontal (wrap off) |
 | Response | `w` | Toggle wrap |
+| Response | `v` | Toggle Body/Headers |
+| Response | `/` | Buka prompt pencarian body |
+| Response | `n` / `N` | Hasil pencarian berikutnya/sebelumnya |
+| Response | `Esc` | Hapus pencarian |
 | Confirm | `y`/`Enter` / `n`/`Esc` | Konfirmasi / batal |
 
 ### 7.4 Editing
@@ -499,14 +511,24 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Setelah sukses, footer menampilkan `Curl disalin ke clipboard`.
 - Tidak ada file yang ditulis.
 
-### 7.10 Bantuan
+### 7.10 Response headers & search
+
+- `v` mengganti tampilan `Body`/`Headers`; scroll direset saat ganti.
+- Header disimpan dalam urutan diterima dan ditampilkan `Name: Value`.
+- `y` pada tampilan Headers menyalin seluruh header; pada Body menyalin response.
+- `/` membuka prompt `Cari:` (case-insensitive) dan selalu beralih ke Body.
+- `Enter` menjalankan pencarian; baris yang cocok di-highlight; hasil pertama langsung di-scroll.
+- `n`/`N` berpindah hasil; status menampilkan `posisi/total`.
+- `Esc` menghapus pencarian/highlight. Response error tidak bisa dicari.
+
+### 7.11 Bantuan
 
 - `?` membuka overlay keybindings.
 - `j/k`, `PgUp/PgDn`, `g/G` scroll.
 - `Esc` atau `?` menutup.
 - Overlay bersifat read-only dan tidak mengubah state request.
 
-### 7.11 Group & hapus
+### 7.12 Group & hapus
 
 - Filter group hanya mempengaruhi sidebar; tab terbuka tetap ada.
 - `d` di Sidebar menghapus koleksi terpilih. Jika koleksi itu terbuka di tab mana pun, `current_name` tab tersebut menjadi `None`; builder tidak berubah.
@@ -653,7 +675,7 @@ cargo test
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; overwrite confirm; import membuat tab |
 | `curl` | Import: `-X`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; wheel response; help overlay |
-| `app` | Copy target URL/body/response; scroll help; export dialog |
+| `app` | Copy target URL/body/response/headers; header view; search match/navigation; scroll help; export dialog |
 
 ### 10.3 Smoke test PTY
 
@@ -673,6 +695,8 @@ cargo test
 | Import multiline | Paste curl httpbin dengan 4 header + body JSON multi-baris → `Ctrl+S` → semua field benar |
 | Export curl | `E` → preview → `Enter` → OSC52 berisi command yang benar; tidak ada file |
 | Copy | Fokus URL/body/response → `y` → OSC52 berisi teks yang benar |
+| Headers | `v` → tampil header response; `y` copy seluruh header |
+| Search | `/` → ketik → Enter → `n/N`; status `1/N` |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
 | Restore | Keluar → alt-screen dan mouse capture dilepas |
@@ -713,6 +737,7 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
 - [ ] Klik URL/tab request/tab section/baris tabel/group sidebar dan wheel response bekerja.
 - [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.
-- [ ] `y` menyalin URL/body/response sesuai fokus.
+- [ ] `y` menyalin URL/body/response/headers sesuai fokus.
+- [ ] `v` menampilkan response headers; `/` + `n/N` mencari body.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.

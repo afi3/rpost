@@ -21,7 +21,7 @@ use crate::curl::{self, ImportedRequest};
 use crate::http::{self, RequestSpec};
 use crate::model::{
     Col, Collection, ConfirmKind, DEFAULT_GROUP, EditTarget, Focus, Method, PaneMode,
-    RequestSection, ResponseData, Row, SaveField, StatusMessage, now_ms,
+    RequestSection, ResponseData, ResponseView, Row, SaveField, StatusMessage, now_ms,
 };
 use crate::storage;
 
@@ -63,6 +63,14 @@ pub struct HitAreas {
     pub table: Option<TableHit>,
     pub body: Rect,
     pub response: Rect,
+    pub response_tabs: Vec<(Rect, ResponseView)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResponseSearch {
+    pub query: String,
+    pub matches: Vec<usize>,
+    pub current: usize,
 }
 
 pub struct ExportDialog {
@@ -88,6 +96,9 @@ pub struct RequestPane {
     pub section: RequestSection,
     pub mode: PaneMode,
     pub response: Option<ResponseData>,
+    pub response_view: ResponseView,
+    pub search: Option<ResponseSearch>,
+    pub search_input: Option<Input>,
     pub current_name: Option<String>,
     pub draft_title: Option<String>,
     pub group: String,
@@ -117,6 +128,9 @@ impl RequestPane {
             section: RequestSection::Params,
             mode: PaneMode::Normal,
             response: None,
+            response_view: ResponseView::Body,
+            search: None,
+            search_input: None,
             current_name: None,
             draft_title: None,
             group: DEFAULT_GROUP.to_string(),
@@ -408,22 +422,30 @@ impl RequestPane {
     }
 
     fn response_max_scroll(&self) -> u16 {
-        let lines = self
-            .response
-            .as_ref()
-            .map_or(0, |response| response.rendered.lines().count());
+        let lines = match self.response.as_ref() {
+            Some(response) if self.response_view == ResponseView::Headers => response.headers.len(),
+            Some(response) => response.rendered.lines().count(),
+            None => 0,
+        };
         lines.saturating_sub(1).min(u16::MAX as usize) as u16
     }
 
     fn response_max_hscroll(&self) -> u16 {
-        let max_chars = self.response.as_ref().map_or(0, |response| {
-            response
+        let max_chars = match self.response.as_ref() {
+            Some(response) if self.response_view == ResponseView::Headers => response
+                .headers_text()
+                .lines()
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(0),
+            Some(response) => response
                 .rendered
                 .lines()
                 .map(|line| line.chars().count())
                 .max()
-                .unwrap_or(0)
-        });
+                .unwrap_or(0),
+            None => 0,
+        };
         max_chars.saturating_sub(1).min(u16::MAX as usize) as u16
     }
 
@@ -568,6 +590,10 @@ impl App {
                     self.handle_help(key);
                     return;
                 }
+                if self.pane().search_input.is_some() {
+                    self.handle_search_input(event, key);
+                    return;
+                }
                 match self.pane().mode {
                     PaneMode::Normal => self.handle_normal(key, client, tx),
                     PaneMode::Editing(target) => {
@@ -594,6 +620,8 @@ impl App {
         pane.abort_handle = None;
         pane.response_scroll = 0;
         pane.response_hscroll = 0;
+        pane.search = None;
+        pane.search_input = None;
     }
 
     pub fn tick(&mut self) {
@@ -649,6 +677,7 @@ impl App {
             || self.move_dialog.is_some()
             || self.export_dialog.is_some()
             || self.help_open
+            || self.pane().search_input.is_some()
         {
             return;
         }
@@ -779,6 +808,20 @@ impl App {
             return;
         }
 
+        if let Some((_, view)) = self
+            .hit
+            .response_tabs
+            .iter()
+            .find(|(rect, _)| rect.contains(position))
+            .cloned()
+        {
+            self.pane_mut().response_view = view;
+            self.pane_mut().response_scroll = 0;
+            self.pane_mut().response_hscroll = 0;
+            self.focus = Focus::Response;
+            return;
+        }
+
         if self.hit.response.contains(position) {
             self.focus = Focus::Response;
         }
@@ -818,6 +861,31 @@ impl App {
 
     fn handle_normal(&mut self, key: &KeyEvent, client: &Client, tx: &Sender<(u64, ResponseData)>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.focus == Focus::Response {
+            match key.code {
+                KeyCode::Char('/') => {
+                    self.open_search();
+                    return;
+                }
+                KeyCode::Char('v') => {
+                    self.toggle_response_view();
+                    return;
+                }
+                KeyCode::Char('n') if self.pane().search.is_some() => {
+                    self.next_search(true);
+                    return;
+                }
+                KeyCode::Char('N') if self.pane().search.is_some() => {
+                    self.next_search(false);
+                    return;
+                }
+                KeyCode::Esc if self.pane().search.is_some() => {
+                    self.pane_mut().search = None;
+                    return;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             KeyCode::Tab => self.focus = self.focus.next(),
             KeyCode::BackTab => self.focus = self.focus.prev(),
@@ -1495,6 +1563,126 @@ impl App {
             .min(u16::MAX as usize) as u16
     }
 
+    fn open_search(&mut self) {
+        let Some(response) = &self.pane().response else {
+            self.status = Some(StatusMessage::info("Tidak ada response"));
+            return;
+        };
+        if response.error.is_some() {
+            self.status = Some(StatusMessage::info("Response error tidak bisa dicari"));
+            return;
+        }
+        if response.rendered.is_empty() {
+            self.status = Some(StatusMessage::info("Response kosong"));
+            return;
+        }
+        let query = self
+            .pane()
+            .search
+            .as_ref()
+            .map(|search| search.query.clone())
+            .unwrap_or_default();
+        self.pane_mut().response_view = ResponseView::Body;
+        self.pane_mut().search_input = Some(Input::new(query));
+        self.focus = Focus::Response;
+    }
+
+    fn handle_search_input(&mut self, event: &Event, key: &KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.pane_mut().search_input = None;
+            return;
+        }
+        if key.code == KeyCode::Enter {
+            let query = self
+                .pane()
+                .search_input
+                .as_ref()
+                .map(|input| input.value().trim().to_string())
+                .unwrap_or_default();
+            let matches = self.compute_matches(&query);
+            self.pane_mut().search_input = None;
+
+            if query.is_empty() {
+                self.pane_mut().search = None;
+                return;
+            }
+            if matches.is_empty() {
+                self.pane_mut().search = None;
+                self.status = Some(StatusMessage::info("Tidak ditemukan"));
+                return;
+            }
+
+            let line = matches[0];
+            let total = matches.len();
+            self.pane_mut().search = Some(ResponseSearch {
+                query,
+                matches,
+                current: 0,
+            });
+            self.scroll_to_match(line);
+            self.status = Some(StatusMessage::info(format!("1/{total}")));
+            return;
+        }
+        if let Some(input) = &mut self.pane_mut().search_input {
+            input.handle_event(event);
+        }
+    }
+
+    fn compute_matches(&self, query: &str) -> Vec<usize> {
+        let needle = query.to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.pane()
+            .response
+            .as_ref()
+            .map(|response| {
+                response
+                    .rendered
+                    .lines()
+                    .enumerate()
+                    .filter(|(_, line)| line.to_lowercase().contains(&needle))
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn scroll_to_match(&mut self, line: usize) {
+        let max = self.pane().response_max_scroll();
+        let target = (line.min(u16::MAX as usize) as u16).min(max);
+        self.pane_mut().response_scroll = target;
+    }
+
+    fn next_search(&mut self, forward: bool) {
+        let Some(search) = self.pane().search.as_ref() else {
+            return;
+        };
+        let total = search.matches.len();
+        if total == 0 {
+            return;
+        }
+        let next = if forward {
+            (search.current + 1) % total
+        } else {
+            (search.current + total - 1) % total
+        };
+        let line = search.matches[next];
+        self.pane_mut().search.as_mut().unwrap().current = next;
+        self.scroll_to_match(line);
+        self.status = Some(StatusMessage::info(format!("{}/{}", next + 1, total)));
+    }
+
+    fn toggle_response_view(&mut self) {
+        let view = match self.pane().response_view {
+            ResponseView::Body => ResponseView::Headers,
+            ResponseView::Headers => ResponseView::Body,
+        };
+        self.pane_mut().response_view = view;
+        self.pane_mut().response_scroll = 0;
+        self.pane_mut().response_hscroll = 0;
+    }
+
     fn copy_export(&mut self) {
         let Some(dialog) = self.export_dialog.as_ref() else {
             return;
@@ -1528,6 +1716,10 @@ impl App {
             }
             Focus::Response => {
                 let response = self.pane().response.as_ref()?;
+                if self.pane().response_view == ResponseView::Headers {
+                    let text = response.headers_text();
+                    return (!text.is_empty()).then_some((text, "Headers"));
+                }
                 if let Some(error) = &response.error {
                     (!error.is_empty()).then_some((error.clone(), "Response"))
                 } else {
@@ -1859,6 +2051,8 @@ impl App {
         });
         pane.response_scroll = 0;
         pane.response_hscroll = 0;
+        pane.search = None;
+        pane.search_input = None;
     }
 }
 
@@ -1934,7 +2128,11 @@ RESPONSE
   g/G              Atas/bawah
   h/l              Scroll horizontal
   w                Toggle wrap
-  y                Copy response
+  v                Toggle Body/Headers
+  /                Cari di body
+  n / N            Hasil berikutnya/sebelumnya
+  Esc              Hapus pencarian
+  y                Copy response/headers
 
 MOUSE
   Klik             Fokus/aksi pada elemen
@@ -2313,6 +2511,43 @@ mod tests {
 
         app.focus = Focus::Sidebar;
         assert!(app.copy_target().is_none());
+    }
+
+    #[test]
+    fn search_matches_and_navigates_lines() {
+        let mut app = app();
+        app.pane_mut().response = Some(ResponseData {
+            rendered: "alpha\nbeta\nalpha".to_string(),
+            ..ResponseData::default()
+        });
+        assert_eq!(app.compute_matches("alpha"), vec![0, 2]);
+
+        app.pane_mut().search = Some(ResponseSearch {
+            query: "alpha".to_string(),
+            matches: vec![0, 2],
+            current: 0,
+        });
+        app.next_search(true);
+        assert_eq!(app.pane().search.as_ref().unwrap().current, 1);
+        assert_eq!(app.pane().response_scroll, 2);
+        app.next_search(false);
+        assert_eq!(app.pane().search.as_ref().unwrap().current, 0);
+        assert_eq!(app.pane().response_scroll, 0);
+    }
+
+    #[test]
+    fn copy_target_uses_response_headers_view() {
+        let mut app = app();
+        app.focus = Focus::Response;
+        app.pane_mut().response_view = ResponseView::Headers;
+        app.pane_mut().response = Some(ResponseData {
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            ..ResponseData::default()
+        });
+        assert_eq!(
+            app.copy_target(),
+            Some(("Content-Type: application/json".to_string(), "Headers"))
+        );
     }
 
     #[test]
