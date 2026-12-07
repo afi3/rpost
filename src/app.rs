@@ -327,6 +327,27 @@ impl RequestPane {
         }
     }
 
+    fn move_row_order(&mut self, section: RequestSection, delta: isize) {
+        let Some(index) = self.table_state(section).and_then(TableState::selected) else {
+            return;
+        };
+        let len = self.rows(section).len();
+        if len == 0 {
+            return;
+        }
+        let target = (index as isize + delta).clamp(0, len as isize - 1) as usize;
+        if target == index {
+            return;
+        }
+        if let Some(rows) = self.rows_mut(section) {
+            rows.swap(index, target);
+        }
+        if let Some(state) = self.table_state_mut(section) {
+            *state.selected_mut() = Some(target);
+        }
+        self.dirty = true;
+    }
+
     fn move_table_row(&mut self, section: RequestSection, delta: isize) {
         let len = self.rows(section).len();
         if len == 0 {
@@ -1429,6 +1450,12 @@ impl App {
     fn handle_table_key(&mut self, key: &KeyEvent, section: RequestSection) {
         let pane = self.pane_mut();
         match key.code {
+            KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                pane.move_row_order(section, -1)
+            }
+            KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                pane.move_row_order(section, 1)
+            }
             KeyCode::Up => pane.move_table_row(section, -1),
             KeyCode::Down => pane.move_table_row(section, 1),
             KeyCode::Left => pane.set_col(section, Col::Key),
@@ -2965,6 +2992,7 @@ REQUEST
   m                Ganti method
   Left/Right       Pilih Params/Headers/Body
   a / d / Space    Tambah / hapus / toggle baris
+  Shift+Up/Down    Geser urutan baris
   Tab / Shift+Tab  Pindah kolom atau field
   Esc              Simpan buffer dan kembali
   Ctrl+S           Kirim
@@ -3504,6 +3532,61 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn move_row_order_swaps_rows_and_marks_dirty() {
+        let mut app = app();
+        let pane = app.pane_mut();
+        pane.params = vec![
+            Row {
+                key: "a".to_string(),
+                value: "1".to_string(),
+                enabled: true,
+            },
+            Row {
+                key: "b".to_string(),
+                value: "2".to_string(),
+                enabled: true,
+            },
+            Row {
+                key: "c".to_string(),
+                value: "3".to_string(),
+                enabled: true,
+            },
+        ];
+        *pane.param_state.selected_mut() = Some(1);
+
+        pane.move_row_order(RequestSection::Params, -1);
+        assert_eq!(
+            pane.params
+                .iter()
+                .map(|row| row.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "a", "c"]
+        );
+        assert_eq!(pane.param_state.selected(), Some(0));
+        assert!(pane.dirty);
+
+        pane.move_row_order(RequestSection::Params, 1);
+        assert_eq!(
+            pane.params
+                .iter()
+                .map(|row| row.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b", "c"]
+        );
+        assert_eq!(pane.param_state.selected(), Some(1));
+
+        pane.move_row_order(RequestSection::Params, 1);
+        assert_eq!(
+            pane.params
+                .iter()
+                .map(|row| row.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "c", "b"]
+        );
+        assert_eq!(pane.param_state.selected(), Some(2));
     }
 
     #[test]

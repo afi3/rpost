@@ -1173,7 +1173,7 @@ fn hints(app: &App) -> String {
                 Focus::Sections => "←/→ pilih bagian · Enter konten".to_string(),
                 Focus::RequestContent => match app.pane().section {
                     RequestSection::Params | RequestSection::Headers => {
-                        "a tambah · d hapus · Space aktif · i edit".to_string()
+                        "a tambah · d hapus · Space aktif · i edit · Shift+↑/↓ geser".to_string()
                     }
                     RequestSection::Body => {
                         "i edit · Ctrl+F format · y copy · j/k scroll".to_string()

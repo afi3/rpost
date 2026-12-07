@@ -136,6 +136,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `i` / `Enter` | Edit URL, sel tabel, atau body |
 | `Left/Right` | Pilih Params/Headers/Body |
 | `a` / `d` / `Space` | Tambah/hapus/toggle baris |
+| `Shift+Up/Down` | Geser urutan baris params/headers |
 | `Ctrl+F` | Format JSON body (fokus/edit Body) |
 | `Esc` | Simpan buffer dan kembali |
 
