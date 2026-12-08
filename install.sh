@@ -2,7 +2,7 @@
 set -eu
 
 REPO="afi3/rpost"
-DEFAULT_VERSION="0.1.2"
+DEFAULT_VERSION="0.1.3"
 
 info() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
