@@ -172,6 +172,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `r` | Rename collection/group |
 | `c` | Duplikasi collection |
 | `o` | Urutkan collection dalam group |
+| `O` | Urutkan semua group |
 | `Shift+Up/Down` | Geser urutan collection atau group |
 | `g` | Pindah collection ke group |
 | `d` | Hapus collection/group kosong |

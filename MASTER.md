@@ -19,7 +19,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Request builder: URL, query params, headers, raw JSON body; urutan baris params/headers bisa digeser; format JSON body dengan `Ctrl+F`.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
 - Koleksi: simpan, muat, timpa, hapus, rename, duplikasi, geser urutan, urutkan alfabetis, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
-- Group kosong tetap ditampilkan dan disimpan; urutan group dapat diubah.
+- Group kosong tetap ditampilkan dan disimpan; urutan group dapat diubah dan diurutkan alfabetis.
 - Import perintah `curl` satu baris ke tab baru.
 - Navigasi keyboard penuh, ditambah klik, scroll, drag tab, dan drag baris sidebar dengan mouse.
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
@@ -440,6 +440,7 @@ Warna:
 | Sidebar | `r` | Rename group atau collection terpilih |
 | Sidebar | `c` | Duplikasi collection terpilih |
 | Sidebar | `o` | Urutkan collection dalam group terpilih secara alfabetis |
+| Sidebar | `O` | Urutkan semua group secara alfabetis |
 | Sidebar | `Shift+Up` / `Shift+Down` | Geser urutan collection di dalam group atau urutan group |
 | Sidebar | `g` | Dialog pindah group (hanya pada collection) |
 | Sidebar | `[` / `]` | Siklus filter group, termasuk group kosong |
@@ -649,6 +650,15 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Hanya mengubah urutan array `collections`; field lain dan `updated_at` tidak berubah.
 - Selection tetap pada collection yang sama; jika dipanggil dari group row, selection tetap di group.
 - Status sukses: `Collection di group '<nama>' diurutkan`.
+
+### 7.20 Urutkan group
+
+- `O` mengurutkan semua group secara alfabetis, termasuk group kosong.
+- Case-insensitive; nama asli sebagai tie-breaker.
+- Tidak tersedia saat pencarian sidebar aktif.
+- Hanya mengubah array `groups`; collection dan `updated_at` tidak berubah.
+- Selection tetap pada group/collection yang sama bila masih terlihat.
+- Status sukses: `Group diurutkan`.
 
 ---
 
@@ -883,6 +893,7 @@ checksums.txt
 | Reorder collection | Beta → `Shift+Up` → Beta sebelum Alpha; file berubah |
 | Reorder group | `Shift+Down` pada Demo → Other sebelum Demo; file berubah |
 | Sort collection | Gamma, alpha, Beta → `o` → alpha, Beta, Gamma; file berubah |
+| Sort group | Gamma, alpha, Beta → `O` → alpha, Beta, Gamma; file berubah |
 | Close other tabs | Tiga tab → `X` → hanya tab aktif tersisa; session berisi satu tab |
 | Drag tab | Drag tab ketiga ke posisi pertama → urutan berubah |
 | Drag sidebar | Drag collection/group ke row lain → urutan berubah; collection ke group → pindah group |
@@ -935,7 +946,7 @@ git push origin v0.1.1
 - [ ] `g` di Sidebar memindahkan koleksi ke group yang dipilih atau group baru tanpa membuka tab.
 - [ ] `s` menyimpan `Name` + `Group`; group default `General`.
 - [ ] `n`, `x`, `Ctrl+Left/Right` mengelola beberapa tab request; `Ctrl+Shift+Left/Right` menggeser urutan tab dan urutan itu bertahan setelah restart; `X` menutup semua tab lain dengan konfirmasi jika dirty.
-- [ ] `Shift+Up/Down` menggeser baris params/headers dan mengubah urutan yang dikirim; pada sidebar menggeser collection di dalam group dan urutan group; `o` mengurutkan collection dalam group.
+- [ ] `Shift+Up/Down` menggeser baris params/headers dan mengubah urutan yang dikirim; pada sidebar menggeser collection di dalam group dan urutan group; `o` mengurutkan collection dalam group; `O` mengurutkan group.
 - [ ] Membuka koleksi yang sudah terbuka me-reuse tab; koleksi lain membuka tab baru.
 - [ ] Method `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS` dan URL punya block berlabel sendiri; placeholder URL tampil.
 - [ ] `I` mengimpor curl yang didukung dan menolak yang tidak didukung dengan pesan jelas.

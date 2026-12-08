@@ -1558,6 +1558,7 @@ impl App {
                     }
                     None => {}
                 },
+                KeyCode::Char('O') => self.sort_groups(),
                 KeyCode::Char('g') => self.open_move_dialog(),
                 KeyCode::Char('/') => self.open_sidebar_search(),
                 KeyCode::Char('[') => self.cycle_group_filter(-1),
@@ -2955,6 +2956,47 @@ impl App {
         self.select_collection_visible(index);
     }
 
+    fn sort_groups(&mut self) {
+        if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
+            self.status = Some(StatusMessage::info(
+                "Hapus filter pencarian untuk mengurutkan group",
+            ));
+            return;
+        }
+        self.groups = self.all_groups();
+        if self.groups.len() < 2 {
+            self.status = Some(StatusMessage::info("Tidak ada yang perlu diurutkan"));
+            return;
+        }
+        let selected = self.selected_sidebar_row();
+        let selected_collection = match selected {
+            Some(SidebarRow::Collection(index)) => self
+                .collections
+                .get(index)
+                .map(|collection| collection.name.clone()),
+            _ => None,
+        };
+        self.groups.sort_by(|left, right| {
+            left.to_lowercase()
+                .cmp(&right.to_lowercase())
+                .then_with(|| left.cmp(right))
+        });
+        self.persist(Some("Group diurutkan".to_string()));
+        if let Some(name) = selected_collection {
+            if let Some(index) = self
+                .collections
+                .iter()
+                .position(|collection| collection.name == name)
+            {
+                self.select_collection_visible(index);
+            }
+        } else if let Some(SidebarRow::Group(group)) = selected {
+            self.select_group_row(&group);
+        } else {
+            self.clamp_sidebar();
+        }
+    }
+
     fn sort_group_collections(&mut self, group: &str) {
         if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
             self.status = Some(StatusMessage::info(
@@ -3443,6 +3485,7 @@ SIDEBAR
   r                Rename collection/group
   c                Salin collection
   o                Urutkan collection dalam group
+  O                Urutkan semua group
   g                Pindah collection ke group
   d                Hapus collection/group kosong
   [ / ]            Filter group
@@ -4051,6 +4094,54 @@ mod tests {
         assert!(app.confirm.is_none());
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.status.as_ref().unwrap().text, "Tidak ada tab lain");
+    }
+
+    #[test]
+    fn sort_groups_is_case_insensitive_and_persists() {
+        let path = temp_path("sort-groups");
+        let mut app = App::new(
+            path.clone(),
+            Vec::new(),
+            vec!["Gamma".to_string(), "alpha".to_string(), "Beta".to_string()],
+            None,
+        );
+        app.select_group_row("Gamma");
+        app.sort_groups();
+
+        assert_eq!(
+            app.all_groups(),
+            vec!["alpha".to_string(), "Beta".to_string(), "Gamma".to_string()]
+        );
+        assert_eq!(
+            app.selected_sidebar_row(),
+            Some(SidebarRow::Group("Gamma".to_string()))
+        );
+        let loaded = storage::load(&path);
+        assert_eq!(
+            loaded.groups,
+            vec!["alpha".to_string(), "Beta".to_string(), "Gamma".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sort_groups_rejects_active_search() {
+        let path = temp_path("sort-groups-search");
+        let mut app = App::new(
+            path.clone(),
+            Vec::new(),
+            vec!["Gamma".to_string(), "Alpha".to_string()],
+            None,
+        );
+        app.sidebar_query = "a".to_string();
+        app.sort_groups();
+        assert_eq!(
+            app.all_groups(),
+            vec!["Gamma".to_string(), "Alpha".to_string()]
+        );
+        assert!(app.status.as_ref().unwrap().text.contains("Hapus filter"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
