@@ -1,5 +1,5 @@
 use crate::http::RequestSpec;
-use crate::model::{Method, Row};
+use crate::model::{BodyMode, Method, Row};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedRequest {
@@ -8,6 +8,7 @@ pub struct ImportedRequest {
     pub params: Vec<Row>,
     pub headers: Vec<Row>,
     pub body: String,
+    pub body_mode: BodyMode,
 }
 
 pub fn parse(input: &str) -> Result<ImportedRequest, String> {
@@ -21,6 +22,8 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
     let mut url = None;
     let mut headers: Vec<Row> = Vec::new();
     let mut data: Vec<String> = Vec::new();
+    let mut form_parts: Vec<String> = Vec::new();
+    let mut upload_file = None;
     let mut json_body = None;
     let mut get_mode = false;
     let mut head_mode = false;
@@ -76,9 +79,14 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
                 }
                 "referer" => referer = Some(take_value(&tokens, &mut index, inline, "--referer")?),
                 "cookie" => cookie = Some(take_value(&tokens, &mut index, inline, "--cookie")?),
-                "form" => return Err("Import multipart (-F) belum didukung".to_string()),
+                "form" | "form-string" => {
+                    let value = take_value(&tokens, &mut index, inline, "--form")?;
+                    form_parts.push(parse_form_part(&value)?);
+                }
                 "head" => head_mode = true,
-                "upload-file" => return Err("Upload file (-T) belum didukung".to_string()),
+                "upload-file" => {
+                    upload_file = Some(take_value(&tokens, &mut index, inline, "--upload-file")?)
+                }
                 "config" => return Err("File konfigurasi curl (-K) belum didukung".to_string()),
                 "output" | "write-out" | "max-time" | "connect-timeout" | "retry" | "proxy"
                 | "cacert" | "cert" | "key" | "resolve" | "interface" | "limit-rate"
@@ -137,9 +145,16 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
                         break;
                     }
                     'G' => get_mode = true,
-                    'F' => return Err("Import multipart (-F) belum didukung".to_string()),
+                    'F' => {
+                        let value = short_value(&chars, position, &tokens, &mut index)?;
+                        form_parts.push(parse_form_part(&value)?);
+                        break;
+                    }
                     'I' => head_mode = true,
-                    'T' => return Err("Upload file (-T) belum didukung".to_string()),
+                    'T' => {
+                        upload_file = Some(short_value(&chars, position, &tokens, &mut index)?);
+                        break;
+                    }
                     'K' => return Err("File konfigurasi curl (-K) belum didukung".to_string()),
                     _ => {}
                 }
@@ -193,25 +208,47 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
 
     let mut params = Vec::new();
     let mut body = String::new();
-    if let Some(json) = json_body {
-        body = json;
-        ensure_header(&mut headers, "Content-Type", "application/json");
-    } else if !data.is_empty() {
-        let joined = data.join("&");
-        if get_mode {
-            params = parse_query(&joined);
-        } else {
-            body = joined;
-            ensure_header(
-                &mut headers,
-                "Content-Type",
-                "application/x-www-form-urlencoded",
-            );
+    let body_mode;
+    let is_upload = upload_file.is_some();
+    if !form_parts.is_empty() || upload_file.is_some() {
+        if json_body.is_some() || !data.is_empty() || get_mode {
+            return Err("-F/-T tidak bisa digabung dengan -d, --json, atau -G".to_string());
+        }
+        if let Some(path) = upload_file {
+            if !form_parts.is_empty() {
+                return Err("-F dan -T tidak bisa digabung".to_string());
+            }
+            if path.trim().is_empty() {
+                return Err("Path -T kosong".to_string());
+            }
+            form_parts.push(format!("file=@{}", path.trim()));
+        }
+        body = form_parts.join("\n");
+        body_mode = BodyMode::Multipart;
+    } else {
+        body_mode = BodyMode::Raw;
+        if let Some(json) = json_body {
+            body = json;
+            ensure_header(&mut headers, "Content-Type", "application/json");
+        } else if !data.is_empty() {
+            let joined = data.join("&");
+            if get_mode {
+                params = parse_query(&joined);
+            } else {
+                body = joined;
+                ensure_header(
+                    &mut headers,
+                    "Content-Type",
+                    "application/x-www-form-urlencoded",
+                );
+            }
         }
     }
 
     let method = match method {
         Some(method) => method,
+        None if is_upload => Method::Put,
+        None if body_mode == BodyMode::Multipart => Method::Post,
         None if !body.is_empty() => Method::Post,
         None => Method::Get,
     };
@@ -234,7 +271,32 @@ pub fn parse(input: &str) -> Result<ImportedRequest, String> {
         params,
         headers,
         body,
+        body_mode,
     })
+}
+
+fn parse_form_part(value: &str) -> Result<String, String> {
+    let Some((name, raw_value)) = value.split_once('=') else {
+        return Err(format!(
+            "-F tidak valid: {value} (gunakan name=value atau name=@path)"
+        ));
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("-F membutuhkan nama field".to_string());
+    }
+    let raw_value = raw_value.trim();
+    if let Some(path) = raw_value.strip_prefix('@') {
+        let path = path.split(';').next().unwrap_or("").trim();
+        if path.is_empty() {
+            return Err(format!("-F {name}=@ membutuhkan path file"));
+        }
+        Ok(format!("{name}=@{path}"))
+    } else if raw_value.starts_with('<') {
+        Err("-F dengan '<' belum didukung; gunakan '@path'".to_string())
+    } else {
+        Ok(format!("{name}={raw_value}"))
+    }
 }
 
 pub fn export(request: &RequestSpec) -> Result<String, String> {
@@ -278,7 +340,10 @@ pub fn export(request: &RequestSpec) -> Result<String, String> {
         }
     }
 
-    let body = if request.method.has_body() && !request.body.trim().is_empty() {
+    let multipart = request.body_mode == BodyMode::Multipart
+        && request.method.has_body()
+        && !request.body.trim().is_empty();
+    let body = if !multipart && request.method.has_body() && !request.body.trim().is_empty() {
         let has_content_type = headers
             .iter()
             .any(|(key, _)| key.eq_ignore_ascii_case("Content-Type"));
@@ -289,6 +354,9 @@ pub fn export(request: &RequestSpec) -> Result<String, String> {
     } else {
         None
     };
+    if multipart {
+        headers.retain(|(key, _)| !key.eq_ignore_ascii_case("Content-Type"));
+    }
 
     let mut parts = vec![
         format!("curl -X {}", request.method.as_str()),
@@ -297,7 +365,14 @@ pub fn export(request: &RequestSpec) -> Result<String, String> {
     for (name, value) in &headers {
         parts.push(format!("-H {}", shell_quote(&format!("{name}: {value}"))));
     }
-    if let Some(body) = body {
+    if multipart {
+        for line in request.body.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            parts.push(format!("-F {}", shell_quote(line)));
+        }
+    } else if let Some(body) = body {
         parts.push(format!("--data-raw {}", shell_quote(body)));
     }
 
@@ -416,7 +491,7 @@ fn parse_query(raw: &str) -> Vec<Row> {
         .collect()
 }
 
-fn base64(input: &[u8]) -> String {
+pub(crate) fn base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -438,6 +513,34 @@ fn base64(input: &[u8]) -> String {
         });
     }
     out
+}
+
+pub(crate) fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        if byte == b'=' {
+            break;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return None,
+        } as u32;
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 fn tokenize(input: &str) -> Result<Vec<String>, String> {
@@ -548,6 +651,8 @@ mod tests {
             params: vec![export_row("q", "a b")],
             headers: Vec::new(),
             body: String::new(),
+            body_mode: BodyMode::Raw,
+            timeout_secs: 30,
         };
         assert_eq!(
             export(&request).unwrap(),
@@ -564,6 +669,8 @@ mod tests {
             params: Vec::new(),
             headers: vec![export_row("Accept", "application/json")],
             body: body.to_string(),
+            body_mode: BodyMode::Raw,
+            timeout_secs: 30,
         };
         let output = export(&request).unwrap();
         assert!(output.starts_with("curl -X POST 'https://example.com'"));
@@ -580,6 +687,8 @@ mod tests {
             params: Vec::new(),
             headers: vec![export_row("X-Test", "it's")],
             body: "it's".to_string(),
+            body_mode: BodyMode::Raw,
+            timeout_secs: 30,
         };
         let output = export(&request).unwrap();
         assert!(output.contains("-H 'X-Test: it'\\''s'"));
@@ -594,6 +703,8 @@ mod tests {
             params: Vec::new(),
             headers: Vec::new(),
             body: String::new(),
+            body_mode: BodyMode::Raw,
+            timeout_secs: 30,
         };
         assert!(export(&request).unwrap_err().contains("URL kosong"));
     }
@@ -626,6 +737,8 @@ mod tests {
             params: Vec::new(),
             headers: Vec::new(),
             body: "ignored".to_string(),
+            body_mode: BodyMode::Raw,
+            timeout_secs: 30,
         };
         assert_eq!(
             export(&spec).unwrap(),
@@ -708,17 +821,54 @@ mod tests {
     }
 
     #[test]
-    fn rejects_multipart_and_file_data() {
+    fn imports_multipart_text_and_file_parts() {
+        let request =
+            parse("curl -F name=Ada -F 'avatar=@/tmp/avatar.png;type=image/png' https://x.test")
+                .unwrap();
+        assert_eq!(request.method, Method::Post);
+        assert_eq!(request.body_mode, BodyMode::Multipart);
+        assert_eq!(request.body, "name=Ada\navatar=@/tmp/avatar.png");
         assert!(
-            parse("curl -F a=b https://x.test")
-                .unwrap_err()
-                .contains("multipart")
+            !request
+                .headers
+                .iter()
+                .any(|row| row.key.eq_ignore_ascii_case("Content-Type"))
         );
+    }
+
+    #[test]
+    fn imports_upload_file_as_multipart_put() {
+        let request = parse("curl -T /tmp/report.pdf https://x.test/upload").unwrap();
+        assert_eq!(request.method, Method::Put);
+        assert_eq!(request.body_mode, BodyMode::Multipart);
+        assert_eq!(request.body, "file=@/tmp/report.pdf");
+    }
+
+    #[test]
+    fn rejects_file_data_reference() {
         assert!(
             parse("curl -d @body.json https://x.test")
                 .unwrap_err()
                 .contains("file")
         );
+    }
+
+    #[test]
+    fn exports_multipart_with_form_flags() {
+        let spec = RequestSpec {
+            method: Method::Post,
+            url: "https://x.test/upload".to_string(),
+            params: Vec::new(),
+            headers: vec![export_row("Content-Type", "multipart/form-data")],
+            body: "name=Ada\nfile=@/tmp/a.txt".to_string(),
+            body_mode: BodyMode::Multipart,
+            timeout_secs: 30,
+        };
+        let output = export(&spec).unwrap();
+        assert!(output.contains("-F 'name=Ada'"));
+        assert!(output.contains("-F 'file=@/tmp/a.txt'"));
+        assert!(!output.contains("--data-raw"));
+        assert!(!output.contains("Content-Type"));
     }
 
     #[test]

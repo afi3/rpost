@@ -4,6 +4,46 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_GROUP: &str = "General";
+pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_HISTORY_LIMIT: usize = 100;
+pub const MAX_HISTORY_LIMIT: usize = 1000;
+pub const MAX_TIMEOUT_SECS: u64 = 3600;
+
+fn default_timeout_secs() -> u64 {
+    DEFAULT_TIMEOUT_SECS
+}
+
+fn default_history_limit() -> usize {
+    DEFAULT_HISTORY_LIMIT
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_history_limit")]
+    pub history_limit: usize,
+    #[serde(default = "default_true")]
+    pub highlight_json: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            history_limit: DEFAULT_HISTORY_LIMIT,
+            highlight_json: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn sanitized(mut self) -> Self {
+        self.timeout_secs = self.timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
+        self.history_limit = self.history_limit.clamp(1, MAX_HISTORY_LIMIT);
+        self
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "UPPERCASE")]
@@ -45,6 +85,23 @@ impl Method {
 
     pub fn has_body(self) -> bool {
         matches!(self, Self::Post | Self::Put | Self::Patch)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyMode {
+    #[default]
+    Raw,
+    Multipart,
+}
+
+impl BodyMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Raw => "Raw",
+            Self::Multipart => "Multipart",
+        }
     }
 }
 
@@ -95,6 +152,8 @@ pub struct Collection {
     pub headers: Vec<Row>,
     #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub body_mode: BodyMode,
     #[serde(default)]
     pub updated_at: u64,
 }
@@ -310,6 +369,8 @@ pub struct HistoryEntry {
     pub headers: Vec<Row>,
     #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub body_mode: BodyMode,
     #[serde(default)]
     pub status: Option<u16>,
     #[serde(default)]

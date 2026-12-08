@@ -20,13 +20,13 @@ use tui_input::backend::crossterm::EventHandler;
 use crate::curl::{self, ImportedRequest};
 use crate::http::{self, RequestSpec};
 use crate::model::{
-    Col, Collection, ConfirmKind, DEFAULT_GROUP, EditTarget, Focus, HistoryEntry, Method, PaneMode,
-    RequestSection, ResponseData, ResponseView, Row, SaveField, StatusMessage, now_ms,
+    BodyMode, Col, Collection, ConfirmKind, DEFAULT_GROUP, EditTarget, Focus, HistoryEntry, Method,
+    PaneMode, RequestSection, ResponseData, ResponseView, Row, SaveField, Settings, StatusMessage,
+    now_ms,
 };
 use crate::storage::{self, Session, SessionPane};
 
 const MAX_SAVE_NAME: usize = 80;
-const HISTORY_LIMIT: usize = 100;
 
 pub struct SaveDialog {
     pub name: Input,
@@ -91,6 +91,101 @@ pub struct RenameCollectionDialog {
     pub input: Input,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthKind {
+    None,
+    Basic,
+    Bearer,
+    ApiKey,
+}
+
+impl AuthKind {
+    fn next(self) -> Self {
+        match self {
+            Self::None => Self::Basic,
+            Self::Basic => Self::Bearer,
+            Self::Bearer => Self::ApiKey,
+            Self::ApiKey => Self::None,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::None => Self::ApiKey,
+            Self::Basic => Self::None,
+            Self::Bearer => Self::Basic,
+            Self::ApiKey => Self::Bearer,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Basic => "Basic",
+            Self::Bearer => "Bearer",
+            Self::ApiKey => "API key",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyLocation {
+    Header,
+    Query,
+}
+
+impl ApiKeyLocation {
+    fn toggle(self) -> Self {
+        match self {
+            Self::Header => Self::Query,
+            Self::Query => Self::Header,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Header => "Header",
+            Self::Query => "Query",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthField {
+    Kind,
+    Username,
+    Password,
+    Token,
+    Key,
+    Value,
+    Location,
+}
+
+pub struct AuthDialog {
+    pub kind: AuthKind,
+    pub username: Input,
+    pub password: Input,
+    pub token: Input,
+    pub key: Input,
+    pub value: Input,
+    pub location: ApiKeyLocation,
+    pub field: AuthField,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsField {
+    Timeout,
+    HistoryLimit,
+    Highlight,
+}
+
+pub struct SettingsDialog {
+    pub timeout: Input,
+    pub history_limit: Input,
+    pub highlight_json: bool,
+    pub field: SettingsField,
+}
+
 pub struct ExportDialog {
     pub command: String,
     pub scroll: u16,
@@ -111,6 +206,7 @@ pub struct RequestPane {
     pub params: Vec<Row>,
     pub headers: Vec<Row>,
     pub body: TextArea<'static>,
+    pub body_mode: BodyMode,
     pub section: RequestSection,
     pub mode: PaneMode,
     pub response: Option<ResponseData>,
@@ -145,6 +241,7 @@ impl RequestPane {
             params: Vec::new(),
             headers: Vec::new(),
             body: textarea_from_text(""),
+            body_mode: BodyMode::Raw,
             section: RequestSection::Params,
             mode: PaneMode::Normal,
             response: None,
@@ -184,6 +281,7 @@ impl RequestPane {
         pane.params = saved.params;
         pane.headers = saved.headers;
         pane.body = textarea_from_text(&saved.body);
+        pane.body_mode = saved.body_mode;
         pane.group = if saved.group.trim().is_empty() {
             DEFAULT_GROUP.to_string()
         } else {
@@ -205,6 +303,7 @@ impl RequestPane {
             params: self.params.clone(),
             headers: self.headers.clone(),
             body: self.body_text(),
+            body_mode: self.body_mode,
             group: self.group.clone(),
             current_name: self.current_name.clone(),
             draft_title: self.draft_title.clone(),
@@ -222,6 +321,7 @@ impl RequestPane {
             params,
             headers,
             body,
+            body_mode,
             ..
         } = collection;
 
@@ -230,6 +330,7 @@ impl RequestPane {
         self.params = params;
         self.headers = headers;
         self.body = textarea_from_text(&body);
+        self.body_mode = body_mode;
         self.section = RequestSection::Params;
         self.mode = PaneMode::Normal;
         self.response = None;
@@ -263,6 +364,7 @@ impl RequestPane {
         pane.params = self.params.clone();
         pane.headers = self.headers.clone();
         pane.body = textarea_from_text(&self.body_text());
+        pane.body_mode = self.body_mode;
         pane.section = self.section;
         pane.group = self.group.clone();
         pane.draft_title = Some(format!("{} (copy)", self.title()));
@@ -281,6 +383,7 @@ impl RequestPane {
             params: self.params.clone(),
             headers: self.headers.clone(),
             body: self.body_text(),
+            body_mode: self.body_mode,
             updated_at: now_ms(),
         }
     }
@@ -597,6 +700,7 @@ pub struct App {
     pub help_scroll: u16,
     pub help_view_height: u16,
     pub history: Vec<HistoryEntry>,
+    pub settings: Settings,
     pub history_open: bool,
     pub history_state: ListState,
     pub history_view_height: u16,
@@ -604,6 +708,8 @@ pub struct App {
     pub history_input: Option<Input>,
     pub rename_group: Option<RenameGroupDialog>,
     pub rename_collection: Option<RenameCollectionDialog>,
+    pub auth_dialog: Option<AuthDialog>,
+    pub settings_dialog: Option<SettingsDialog>,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
@@ -646,6 +752,7 @@ impl App {
             help_scroll: 0,
             help_view_height: 1,
             history: Vec::new(),
+            settings: Settings::default(),
             history_open: false,
             history_state: ListState::default(),
             history_view_height: 1,
@@ -653,6 +760,8 @@ impl App {
             history_input: None,
             rename_group: None,
             rename_collection: None,
+            auth_dialog: None,
+            settings_dialog: None,
             store_path,
             pending_save: None,
             next_tab_id: 1,
@@ -675,10 +784,6 @@ impl App {
     ) -> Self {
         let mut app = Self::new(store_path, collections, groups, warning);
         app.history = history;
-        if app.history.len() > HISTORY_LIMIT {
-            let excess = app.history.len() - HISTORY_LIMIT;
-            app.history.drain(..excess);
-        }
         app.next_history_id = app.history.iter().map(|entry| entry.id).max().unwrap_or(0) + 1;
         if !app.history.is_empty() {
             app.history_state
@@ -733,6 +838,20 @@ impl App {
         app
     }
 
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings.sanitized();
+        if self.history.len() > self.settings.history_limit {
+            let excess = self.history.len() - self.settings.history_limit;
+            self.history.drain(..excess);
+        }
+        if self.history.is_empty() {
+            self.history_state.select(None);
+        } else {
+            self.history_state
+                .select(Some(self.history.len().saturating_sub(1)));
+        }
+    }
+
     pub fn to_session(&self) -> Session {
         Session {
             version: 1,
@@ -769,12 +888,13 @@ impl App {
             params: spec.params.clone(),
             headers: spec.headers.clone(),
             body: spec.body.clone(),
+            body_mode: spec.body_mode,
             status: None,
             duration_ms: None,
             error: None,
         });
-        if self.history.len() > HISTORY_LIMIT {
-            let excess = self.history.len() - HISTORY_LIMIT;
+        if self.history.len() > self.settings.history_limit {
+            let excess = self.history.len() - self.settings.history_limit;
             self.history.drain(..excess);
         }
         self.persist_history();
@@ -1004,6 +1124,22 @@ impl App {
             || self.import_dialog.is_some()
             || self.rename_group.is_some()
             || self.rename_collection.is_some()
+            || self.auth_dialog.as_ref().is_some_and(|dialog| {
+                matches!(
+                    dialog.field,
+                    AuthField::Username
+                        | AuthField::Password
+                        | AuthField::Token
+                        | AuthField::Key
+                        | AuthField::Value
+                )
+            })
+            || self.settings_dialog.as_ref().is_some_and(|dialog| {
+                matches!(
+                    dialog.field,
+                    SettingsField::Timeout | SettingsField::HistoryLimit
+                )
+            })
             || self
                 .move_dialog
                 .as_ref()
@@ -1061,6 +1197,14 @@ impl App {
                 }
                 if self.rename_collection.is_some() {
                     self.handle_rename_collection(event, key);
+                    return;
+                }
+                if self.auth_dialog.is_some() {
+                    self.handle_auth_dialog(event, key);
+                    return;
+                }
+                if self.settings_dialog.is_some() {
+                    self.handle_settings_dialog(event, key);
                     return;
                 }
                 if self.sidebar_input.is_some() {
@@ -1138,7 +1282,23 @@ impl App {
             params: pane.params.clone(),
             headers: pane.headers.clone(),
             body: pane.body_text(),
+            body_mode: pane.body_mode,
+            timeout_secs: self.settings.timeout_secs,
         }
+    }
+
+    fn toggle_body_mode(&mut self) {
+        let mode = match self.pane().body_mode {
+            BodyMode::Raw => BodyMode::Multipart,
+            BodyMode::Multipart => BodyMode::Raw,
+        };
+        let pane = self.pane_mut();
+        pane.body_mode = mode;
+        pane.dirty = true;
+        self.status = Some(StatusMessage::info(match mode {
+            BodyMode::Raw => "Body: Raw".to_string(),
+            BodyMode::Multipart => "Body: Multipart · name=value atau name=@path".to_string(),
+        }));
     }
 
     fn send(&mut self, client: &Client, tx: &Sender<(u64, ResponseData)>) {
@@ -1173,6 +1333,22 @@ impl App {
             || self.history_open
             || self.rename_group.is_some()
             || self.rename_collection.is_some()
+            || self.auth_dialog.as_ref().is_some_and(|dialog| {
+                matches!(
+                    dialog.field,
+                    AuthField::Username
+                        | AuthField::Password
+                        | AuthField::Token
+                        | AuthField::Key
+                        | AuthField::Value
+                )
+            })
+            || self.settings_dialog.as_ref().is_some_and(|dialog| {
+                matches!(
+                    dialog.field,
+                    SettingsField::Timeout | SettingsField::HistoryLimit
+                )
+            })
             || self.sidebar_input.is_some()
             || self.pane().search_input.is_some()
         {
@@ -1473,6 +1649,7 @@ impl App {
             KeyCode::Tab => self.focus = self.focus.next(),
             KeyCode::BackTab => self.focus = self.focus.prev(),
             KeyCode::F(5) => self.send(client, tx),
+            KeyCode::F(6) => self.toggle_body_mode(),
             KeyCode::Char('s') if ctrl => self.send(client, tx),
             KeyCode::Char('s') => self.open_save(),
             KeyCode::Char('q') => {
@@ -1491,6 +1668,8 @@ impl App {
             KeyCode::Char('I') if !ctrl => self.open_import(),
             KeyCode::Char('E') if !ctrl => self.open_export(),
             KeyCode::Char('H') if !ctrl => self.open_history(),
+            KeyCode::Char('A') if !ctrl => self.open_auth(),
+            KeyCode::Char('S') if !ctrl => self.open_settings(),
             KeyCode::Char('y') if !ctrl => self.copy_current(),
             KeyCode::Char('?') if !ctrl => {
                 self.help_open = true;
@@ -1740,6 +1919,12 @@ impl App {
             self.format_body();
             return;
         }
+        if target == EditTarget::Body && key.code == KeyCode::F(6) {
+            self.pane_mut().commit_edit(target);
+            self.pane_mut().mode = PaneMode::Normal;
+            self.toggle_body_mode();
+            return;
+        }
 
         match key.code {
             KeyCode::Esc => {
@@ -1797,6 +1982,318 @@ impl App {
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.cancel_confirm(kind),
             _ => {}
         }
+    }
+
+    pub fn open_settings(&mut self) {
+        self.settings_dialog = Some(SettingsDialog {
+            timeout: Input::new(self.settings.timeout_secs.to_string()),
+            history_limit: Input::new(self.settings.history_limit.to_string()),
+            highlight_json: self.settings.highlight_json,
+            field: SettingsField::Timeout,
+        });
+    }
+
+    fn handle_settings_dialog(&mut self, event: &Event, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.settings_dialog = None,
+            KeyCode::Enter => self.save_settings(),
+            KeyCode::Tab | KeyCode::Down => {
+                if let Some(dialog) = &mut self.settings_dialog {
+                    dialog.field = match dialog.field {
+                        SettingsField::Timeout => SettingsField::HistoryLimit,
+                        SettingsField::HistoryLimit => SettingsField::Highlight,
+                        SettingsField::Highlight => SettingsField::Timeout,
+                    };
+                }
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                if let Some(dialog) = &mut self.settings_dialog {
+                    dialog.field = match dialog.field {
+                        SettingsField::Timeout => SettingsField::Highlight,
+                        SettingsField::HistoryLimit => SettingsField::Timeout,
+                        SettingsField::Highlight => SettingsField::HistoryLimit,
+                    };
+                }
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                if self
+                    .settings_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.field == SettingsField::Highlight) =>
+            {
+                if let Some(dialog) = &mut self.settings_dialog {
+                    dialog.highlight_json = !dialog.highlight_json;
+                }
+            }
+            _ => {
+                if let Some(dialog) = &mut self.settings_dialog {
+                    match dialog.field {
+                        SettingsField::Timeout => {
+                            dialog.timeout.handle_event(event);
+                        }
+                        SettingsField::HistoryLimit => {
+                            dialog.history_limit.handle_event(event);
+                        }
+                        SettingsField::Highlight => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_settings(&mut self) {
+        let Some(dialog) = self.settings_dialog.as_ref() else {
+            return;
+        };
+        let timeout = dialog.timeout.value().trim().parse::<u64>();
+        let history_limit = dialog.history_limit.value().trim().parse::<usize>();
+        let Ok(timeout) = timeout else {
+            self.status = Some(StatusMessage::error("Timeout harus berupa angka"));
+            return;
+        };
+        if !(1..=crate::model::MAX_TIMEOUT_SECS).contains(&timeout) {
+            self.status = Some(StatusMessage::error(format!(
+                "Timeout harus antara 1 dan {}",
+                crate::model::MAX_TIMEOUT_SECS
+            )));
+            return;
+        }
+        let Ok(history_limit) = history_limit else {
+            self.status = Some(StatusMessage::error("Batas riwayat harus berupa angka"));
+            return;
+        };
+        if !(1..=crate::model::MAX_HISTORY_LIMIT).contains(&history_limit) {
+            self.status = Some(StatusMessage::error(format!(
+                "Batas riwayat harus antara 1 dan {}",
+                crate::model::MAX_HISTORY_LIMIT
+            )));
+            return;
+        }
+        let highlight_json = dialog.highlight_json;
+        self.settings = Settings {
+            timeout_secs: timeout,
+            history_limit,
+            highlight_json,
+        }
+        .sanitized();
+        if self.history.len() > self.settings.history_limit {
+            let excess = self.history.len() - self.settings.history_limit;
+            self.history.drain(..excess);
+        }
+        self.history_state.select(if self.history.is_empty() {
+            None
+        } else {
+            Some(self.history.len().saturating_sub(1))
+        });
+        let path = storage::settings_path(&self.store_path);
+        match storage::save_settings(&path, &self.settings) {
+            Ok(()) => {
+                self.settings_dialog = None;
+                self.status = Some(StatusMessage::success("Settings disimpan"));
+            }
+            Err(err) => {
+                self.status = Some(StatusMessage::error(format!(
+                    "Gagal menyimpan settings: {err:#}"
+                )));
+            }
+        }
+    }
+
+    pub fn open_auth(&mut self) {
+        let mut kind = AuthKind::None;
+        let mut username = Input::default();
+        let mut password = Input::default();
+        let mut token = Input::default();
+
+        if let Some(row) = self
+            .pane()
+            .headers
+            .iter()
+            .find(|row| row.enabled && row.key.eq_ignore_ascii_case("Authorization"))
+        {
+            let value = row.value.trim();
+            if let Some(value) = value.strip_prefix("Bearer ") {
+                kind = AuthKind::Bearer;
+                token = Input::new(value.to_string());
+            } else if let Some(value) = value.strip_prefix("Basic ")
+                && let Some(decoded) = curl::base64_decode(value)
+                && let Ok(decoded) = String::from_utf8(decoded)
+            {
+                kind = AuthKind::Basic;
+                if let Some((user, pass)) = decoded.split_once(':') {
+                    username = Input::new(user.to_string());
+                    password = Input::new(pass.to_string());
+                } else {
+                    username = Input::new(decoded);
+                }
+            }
+        }
+
+        self.auth_dialog = Some(AuthDialog {
+            kind,
+            username,
+            password,
+            token,
+            key: Input::default(),
+            value: Input::default(),
+            location: ApiKeyLocation::Header,
+            field: AuthField::Kind,
+        });
+    }
+
+    pub fn auth_fields(kind: AuthKind) -> Vec<AuthField> {
+        let mut fields = vec![AuthField::Kind];
+        match kind {
+            AuthKind::None => {}
+            AuthKind::Basic => {
+                fields.push(AuthField::Username);
+                fields.push(AuthField::Password);
+            }
+            AuthKind::Bearer => fields.push(AuthField::Token),
+            AuthKind::ApiKey => {
+                fields.push(AuthField::Key);
+                fields.push(AuthField::Value);
+                fields.push(AuthField::Location);
+            }
+        }
+        fields
+    }
+
+    fn cycle_auth_field(&mut self, delta: isize) {
+        let Some(dialog) = &mut self.auth_dialog else {
+            return;
+        };
+        let fields = Self::auth_fields(dialog.kind);
+        let current = fields
+            .iter()
+            .position(|field| *field == dialog.field)
+            .unwrap_or(0);
+        let next = (current as isize + delta).rem_euclid(fields.len() as isize) as usize;
+        dialog.field = fields[next];
+    }
+
+    fn handle_auth_dialog(&mut self, event: &Event, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.auth_dialog = None,
+            KeyCode::Enter => self.save_auth(),
+            KeyCode::Tab => self.cycle_auth_field(1),
+            KeyCode::BackTab => self.cycle_auth_field(-1),
+            KeyCode::Left | KeyCode::Right => {
+                let forward = key.code == KeyCode::Right;
+                if let Some(dialog) = &mut self.auth_dialog {
+                    match dialog.field {
+                        AuthField::Kind => {
+                            dialog.kind = if forward {
+                                dialog.kind.next()
+                            } else {
+                                dialog.kind.prev()
+                            };
+                            if !Self::auth_fields(dialog.kind).contains(&dialog.field) {
+                                dialog.field = AuthField::Kind;
+                            }
+                        }
+                        AuthField::Location => dialog.location = dialog.location.toggle(),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {
+                if let Some(dialog) = &mut self.auth_dialog {
+                    let visible = Self::auth_fields(dialog.kind).contains(&dialog.field);
+                    if visible {
+                        match dialog.field {
+                            AuthField::Username => {
+                                dialog.username.handle_event(event);
+                            }
+                            AuthField::Password => {
+                                dialog.password.handle_event(event);
+                            }
+                            AuthField::Token => {
+                                dialog.token.handle_event(event);
+                            }
+                            AuthField::Key => {
+                                dialog.key.handle_event(event);
+                            }
+                            AuthField::Value => {
+                                dialog.value.handle_event(event);
+                            }
+                            AuthField::Kind | AuthField::Location => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_auth(&mut self) {
+        let Some(dialog) = self.auth_dialog.as_ref() else {
+            return;
+        };
+        let kind = dialog.kind;
+        let username = dialog.username.value().to_string();
+        let password = dialog.password.value().to_string();
+        let token = dialog.token.value().trim().to_string();
+        let key = dialog.key.value().trim().to_string();
+        let value = dialog.value.value().to_string();
+        let location = dialog.location;
+
+        if kind == AuthKind::Bearer && token.is_empty() {
+            self.status = Some(StatusMessage::error("Token Bearer tidak boleh kosong"));
+            return;
+        }
+        if kind == AuthKind::ApiKey && key.is_empty() {
+            self.status = Some(StatusMessage::error("Nama API key tidak boleh kosong"));
+            return;
+        }
+
+        let pane = self.pane_mut();
+        pane.headers
+            .retain(|row| !row.key.eq_ignore_ascii_case("Authorization"));
+        match kind {
+            AuthKind::None => {}
+            AuthKind::Basic => {
+                let credentials = format!("{username}:{password}");
+                pane.headers.push(Row {
+                    key: "Authorization".to_string(),
+                    value: format!("Basic {}", curl::base64(credentials.as_bytes())),
+                    enabled: true,
+                });
+            }
+            AuthKind::Bearer => {
+                pane.headers.push(Row {
+                    key: "Authorization".to_string(),
+                    value: format!("Bearer {token}"),
+                    enabled: true,
+                });
+            }
+            AuthKind::ApiKey => match location {
+                ApiKeyLocation::Header => {
+                    pane.headers.push(Row {
+                        key: key.clone(),
+                        value: value.clone(),
+                        enabled: true,
+                    });
+                }
+                ApiKeyLocation::Query => {
+                    if let Some(row) = pane.params.iter_mut().find(|row| row.key == key) {
+                        row.value = value.clone();
+                        row.enabled = true;
+                    } else {
+                        pane.params.push(Row {
+                            key: key.clone(),
+                            value: value.clone(),
+                            enabled: true,
+                        });
+                    }
+                }
+            },
+        }
+        pane.dirty = true;
+        self.auth_dialog = None;
+        self.status = Some(StatusMessage::success(format!(
+            "Auth disimpan: {}",
+            kind.label()
+        )));
     }
 
     fn handle_save_dialog(&mut self, event: &Event, key: &KeyEvent) {
@@ -3381,6 +3878,7 @@ impl App {
         pane.params = request.params;
         pane.headers = request.headers;
         pane.body = textarea_from_text(&request.body);
+        pane.body_mode = request.body_mode;
         pane.draft_title = Some("Imported".to_string());
         pane.dirty = true;
         pane.group = self
@@ -3462,6 +3960,7 @@ GLOBAL
   ?                Buka/tutup bantuan
   Tab / Shift+Tab  Pindah fokus
   Ctrl+S / F5      Kirim request
+  F6               Toggle body Raw/Multipart
   s                Simpan collection
   n                Tab request baru
   D                Duplikasi tab aktif
@@ -3473,6 +3972,8 @@ GLOBAL
   E                Preview export curl
   I                Import curl
   H                Riwayat request
+  A                Auth Basic/Bearer/API key
+  S                Settings (timeout, history, highlight)
   y                Copy URL/body/response sesuai fokus
 
 SIDEBAR
@@ -3493,6 +3994,7 @@ SIDEBAR
 REQUEST
   i / Enter        Edit URL / sel / body
   Ctrl+F           Format JSON body (saat fokus Body)
+  F6               Toggle Raw/Multipart
   m                Ganti method
   Left/Right       Pilih Params/Headers/Body
   a / d / Space    Tambah / hapus / toggle baris
@@ -3568,6 +4070,7 @@ mod tests {
                 enabled: true,
             }],
             body: "{\n  \"name\": \"x\"\n}".to_string(),
+            body_mode: BodyMode::Raw,
             updated_at: 0,
         }
     }
@@ -4038,6 +4541,201 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn settings_dialog_saves_and_trims_history() {
+        let path = temp_path("settings-save");
+        let mut app = App::restore(
+            path.clone(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            (0..4).map(history_entry).collect(),
+        );
+        app.open_settings();
+        {
+            let dialog = app.settings_dialog.as_mut().unwrap();
+            dialog.timeout = Input::new("45".to_string());
+            dialog.history_limit = Input::new("2".to_string());
+            dialog.highlight_json = false;
+        }
+        app.save_settings();
+
+        assert_eq!(app.settings.timeout_secs, 45);
+        assert_eq!(app.settings.history_limit, 2);
+        assert!(!app.settings.highlight_json);
+        assert_eq!(app.history.len(), 2);
+        assert!(app.settings_dialog.is_none());
+        assert_eq!(app.request_spec().timeout_secs, 45);
+
+        let loaded = storage::load_settings(&storage::settings_path(&path));
+        assert_eq!(loaded.settings.timeout_secs, 45);
+        assert_eq!(loaded.settings.history_limit, 2);
+        assert!(!loaded.settings.highlight_json);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn settings_dialog_rejects_invalid_values() {
+        let mut app = app();
+        app.open_settings();
+        {
+            let dialog = app.settings_dialog.as_mut().unwrap();
+            dialog.timeout = Input::new("0".to_string());
+        }
+        app.save_settings();
+        assert!(app.settings_dialog.is_some());
+        assert!(app.status.as_ref().unwrap().text.contains("Timeout"));
+
+        {
+            let dialog = app.settings_dialog.as_mut().unwrap();
+            dialog.timeout = Input::new("30".to_string());
+            dialog.history_limit = Input::new("1001".to_string());
+        }
+        app.save_settings();
+        assert!(app.settings_dialog.is_some());
+        assert!(app.status.as_ref().unwrap().text.contains("Batas riwayat"));
+    }
+
+    #[test]
+    fn body_mode_toggle_marks_dirty_and_persists() {
+        let mut app = app();
+        app.pane_mut().body = textarea_from_text("name=Ada\nfile=@/tmp/a.txt");
+        app.toggle_body_mode();
+        assert_eq!(app.pane().body_mode, BodyMode::Multipart);
+        assert!(app.pane().dirty);
+        assert!(app.to_session().tabs[0].body_mode == BodyMode::Multipart);
+        assert_eq!(
+            app.pane()
+                .to_collection("x".to_string(), "General".to_string())
+                .body_mode,
+            BodyMode::Multipart
+        );
+
+        app.toggle_body_mode();
+        assert_eq!(app.pane().body_mode, BodyMode::Raw);
+    }
+
+    #[test]
+    fn auth_dialog_applies_basic_and_bearer_headers() {
+        let mut app = app();
+        app.open_auth();
+        {
+            let dialog = app.auth_dialog.as_mut().unwrap();
+            dialog.kind = AuthKind::Basic;
+            dialog.username = Input::new("ada".to_string());
+            dialog.password = Input::new("secret".to_string());
+        }
+        app.save_auth();
+        let value = app
+            .pane()
+            .headers
+            .iter()
+            .find(|row| row.key == "Authorization")
+            .map(|row| row.value.clone())
+            .unwrap();
+        let encoded = value.strip_prefix("Basic ").unwrap();
+        assert_eq!(
+            String::from_utf8(curl::base64_decode(encoded).unwrap()).unwrap(),
+            "ada:secret"
+        );
+        assert!(app.pane().dirty);
+
+        app.open_auth();
+        assert_eq!(app.auth_dialog.as_ref().unwrap().kind, AuthKind::Basic);
+        {
+            let dialog = app.auth_dialog.as_mut().unwrap();
+            dialog.kind = AuthKind::Bearer;
+            dialog.token = Input::new("token-123".to_string());
+        }
+        app.save_auth();
+        assert!(
+            app.pane()
+                .headers
+                .iter()
+                .any(|row| row.key == "Authorization" && row.value == "Bearer token-123")
+        );
+        assert_eq!(
+            app.pane()
+                .headers
+                .iter()
+                .filter(|row| row.key == "Authorization")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn auth_dialog_applies_api_key_header_and_query() {
+        let mut app = app();
+        app.open_auth();
+        {
+            let dialog = app.auth_dialog.as_mut().unwrap();
+            dialog.kind = AuthKind::ApiKey;
+            dialog.key = Input::new("X-API-Key".to_string());
+            dialog.value = Input::new("abc".to_string());
+            dialog.location = ApiKeyLocation::Header;
+        }
+        app.save_auth();
+        assert!(
+            app.pane()
+                .headers
+                .iter()
+                .any(|row| row.key == "X-API-Key" && row.value == "abc")
+        );
+
+        app.open_auth();
+        {
+            let dialog = app.auth_dialog.as_mut().unwrap();
+            dialog.kind = AuthKind::ApiKey;
+            dialog.key = Input::new("api_key".to_string());
+            dialog.value = Input::new("xyz".to_string());
+            dialog.location = ApiKeyLocation::Query;
+        }
+        app.save_auth();
+        assert!(
+            app.pane()
+                .params
+                .iter()
+                .any(|row| row.key == "api_key" && row.value == "xyz")
+        );
+    }
+
+    #[test]
+    fn auth_dialog_validates_empty_bearer_and_clears_authorization() {
+        let mut app = app();
+        app.open_auth();
+        {
+            let dialog = app.auth_dialog.as_mut().unwrap();
+            dialog.kind = AuthKind::Bearer;
+            dialog.token = Input::default();
+        }
+        app.save_auth();
+        assert!(app.auth_dialog.is_some());
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("tidak boleh kosong")
+        );
+
+        app.pane_mut().headers.push(Row {
+            key: "Authorization".to_string(),
+            value: "Bearer old".to_string(),
+            enabled: true,
+        });
+        app.auth_dialog.as_mut().unwrap().kind = AuthKind::None;
+        app.save_auth();
+        assert!(
+            !app.pane()
+                .headers
+                .iter()
+                .any(|row| row.key.eq_ignore_ascii_case("Authorization"))
+        );
     }
 
     #[test]
@@ -4900,6 +5598,7 @@ mod tests {
                     params: Vec::new(),
                     headers: Vec::new(),
                     body: String::new(),
+                    body_mode: BodyMode::Raw,
                     group: "Demo".to_string(),
                     current_name: Some("Alpha".to_string()),
                     draft_title: None,
@@ -4912,6 +5611,7 @@ mod tests {
                     params: Vec::new(),
                     headers: Vec::new(),
                     body: "{\"x\":1}".to_string(),
+                    body_mode: BodyMode::Raw,
                     group: "Other".to_string(),
                     current_name: None,
                     draft_title: Some("Draft".to_string()),
@@ -4966,6 +5666,7 @@ mod tests {
                 params: Vec::new(),
                 headers: Vec::new(),
                 body: String::new(),
+                body_mode: BodyMode::Raw,
                 group: "General".to_string(),
                 current_name: Some("Gone".to_string()),
                 draft_title: None,
@@ -5041,6 +5742,7 @@ mod tests {
                 enabled: true,
             }],
             body: "{\"x\":1}".to_string(),
+            body_mode: BodyMode::Raw,
             status: Some(200),
             duration_ms: Some(15),
             error: None,

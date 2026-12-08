@@ -18,13 +18,17 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 
 - Request tab ganda; pindah, geser urutan, dan tutup semua tab lain.
 - Method `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
-- URL, query params, headers, dan raw body.
+- URL, query params, headers, dan body raw/multipart.
+- Auth UI Basic/Bearer/API key.
+- Multipart form + file upload (`F6`).
 - Format JSON body dengan `Ctrl+F`.
+- Settings overlay `S`: timeout, batas riwayat, highlight JSON.
+- JSON syntax highlighting pada response dan preview body.
 - Respons: status, waktu, ukuran, body JSON/teks/binary, response headers, pencarian body, wrap, dan scroll.
 - Collection bergroup: simpan, muat, rename, duplikasi, hapus, pindah group, rename/hapus group.
 - Group kosong tetap tampil dan tersimpan.
 - Pencarian collection di sidebar.
-- Import dan export perintah `curl`.
+- Import dan export perintah `curl`, termasuk `-F`/`-T`.
 - Riwayat 100 request terakhir dengan status, durasi, usia relatif, pencarian/filter, dan hapus entri.
 - Session restore: tab, builder dirty, tab aktif, expanded group, filter, dan query sidebar.
 - Copy URL/body/response via OSC52.
@@ -102,6 +106,7 @@ Default (macOS/Linux):
 ~/.config/rpost/collections.json
 ~/.config/rpost/session.json
 ~/.config/rpost/history.json
+~/.config/rpost/settings.json
 ```
 
 Urutan resolusi:
@@ -111,7 +116,9 @@ Urutan resolusi:
 3. `HOME` → `<HOME>/.config/rpost/collections.json`.
 4. Fallback → `./collections.json`.
 
-`session.json` dan `history.json` selalu berada di direktori yang sama dengan file collections.
+`session.json`, `history.json`, dan `settings.json` selalu berada di direktori yang sama dengan file collections.
+
+`settings.json` menyimpan `timeout_secs`, `history_limit`, dan `highlight_json`. Semua dapat diubah lewat overlay `S`.
 
 Timeout request dapat diatur:
 
@@ -119,7 +126,7 @@ Timeout request dapat diatur:
 RP_TIMEOUT_SECS=60 rp
 ```
 
-Default 30 detik; nilai valid 1–3600 detik. Nilai invalid membuat startup gagal dengan pesan jelas.
+Default 30 detik; nilai valid 1–3600 detik. `RP_TIMEOUT_SECS` mengoverride nilai settings saat startup. Settings overlay mengubah nilai runtime dan menyimpannya ke `settings.json`.
 
 Contoh:
 
@@ -155,6 +162,9 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `I` | Import curl |
 | `E` | Export curl |
 | `H` | Riwayat request |
+| `A` | Auth Basic/Bearer/API key |
+| `S` | Settings |
+| `F6` | Toggle body Raw/Multipart |
 | `y` | Copy sesuai fokus |
 | `?` | Bantuan |
 | `q` | Keluar |
@@ -188,6 +198,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `a` / `d` / `Space` | Tambah/hapus/toggle baris |
 | `Shift+Up/Down` | Geser urutan baris params/headers |
 | `Ctrl+F` | Format JSON body (fokus/edit Body) |
+| `F6` | Toggle body Raw/Multipart |
 | `Esc` | Simpan buffer dan kembali |
 
 ### Response
@@ -213,6 +224,42 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `d` | Hapus entri |
 | `D` + `y` | Hapus semua riwayat |
 | `Esc` / `H` | Tutup |
+
+### Auth (`A`)
+
+| Kunci | Aksi |
+|---|---|
+| `Tab`/`Up`/`Down` | Pindah field |
+| `Left`/`Right` | Ganti kind/lokasi |
+| `Enter` | Simpan ke header/param |
+| `Esc` | Batal |
+
+Basic mengisi `Authorization: Basic`, Bearer mengisi `Authorization: Bearer`; API key mengisi header atau query param.
+
+### Settings (`S`)
+
+| Kunci | Aksi |
+|---|---|
+| `Tab`/`Up`/`Down` | Pindah field |
+| `Space`/`Left`/`Right` | Toggle highlight |
+| `Enter` | Simpan ke `settings.json` |
+| `Esc` | Batal |
+
+## Multipart dan file
+
+Tekan `F6` di Body untuk beralih `Raw` ↔ `Multipart`. Format body multipart satu part per baris:
+
+```text
+name=Ada
+file=@/tmp/avatar.png
+# komentar
+```
+
+- `name=value` → text part.
+- `name=@/path` → file part; file dibaca saat request dikirim.
+- Baris kosong dan `#` diabaikan.
+- Boundary/Content-Type dibuat otomatis.
+- Error format/file/tidak ada part memblokir request.
 
 ## Import dan export curl
 
@@ -240,20 +287,21 @@ Yang didukung antara lain:
 - `-u/--user` (Basic auth)
 - `-A/--user-agent`, `-e/--referer`, `-b/--cookie` (`name=value`)
 - `-I/--head`
+- `-F/--form`, `-T/--upload-file`
 - Kutip, escape, dan line continuation
 
-Multipart (`-F`), upload file (`-T`), config file (`-K`), dan referensi `@file` ditolak.
+`-K` dan referensi `-d @file` ditolak.
 
 ### Export
 
 Tekan `E` untuk preview `curl` dari request aktif. `Enter`, `c`, atau `y` menyalin command via OSC52. Tidak ada file yang ditulis.
 
-Body hanya diekspor untuk `POST`/`PUT`/`PATCH`; header `Content-Type: application/json` ditambahkan bila belum ada.
+Body hanya diekspor untuk `POST`/`PUT`/`PATCH`; header `Content-Type: application/json` ditambahkan bila belum ada. Multipart diekspor sebagai `-F` per part.
 
 ## Session dan riwayat
 
 - Session disimpan saat keluar normal atau `Ctrl+C`.
-- Yang dipulihkan: tab, method, URL, params, headers, body, group, nama collection, draft title, section, dirty flag, tab aktif, expanded group, filter group, dan query sidebar.
+- Yang dipulihkan: tab, method, URL, params, headers, body, body mode, group, nama collection, draft title, section, dirty flag, tab aktif, expanded group, filter group, dan query sidebar.
 - Response/loading tidak dipulihkan.
 - Riwayat mencatat request saat dikirim, lalu mengisi status/durasi/error saat response/abort.
 - Riwayat dibatasi 100 entri terbaru.
@@ -291,12 +339,12 @@ Spesifikasi lengkap ada di [`MASTER.md`](MASTER.md).
 
 Bukan tujuan proyek ini:
 
-- Auth UI (Bearer/Basic/API key), OAuth, cookie jar — gunakan headers/import curl.
-- Multipart/form-data, upload/download file.
+- OAuth2, cookie jar, dan penyimpanan auth terpisah dari header/param.
+- Download/simpan response ke file.
 - Proxy, environment variables, interpolasi variabel.
 - Import/export Postman/OpenAPI, folder bertingkat.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
-- Syntax highlighting, plugin, dan halaman pengaturan UI.
+- Plugin system dan halaman settings lanjutan selain overlay `S`.
 
 ## Lisensi
 

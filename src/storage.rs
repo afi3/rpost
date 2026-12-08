@@ -5,14 +5,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Collection, HistoryEntry, Method, RequestSection, Row, default_group, now_ms};
+use crate::model::{
+    Collection, HistoryEntry, Method, RequestSection, Row, Settings, default_group, now_ms,
+};
 
 const FILE_NAME: &str = "collections.json";
 const SESSION_FILE: &str = "session.json";
 const HISTORY_FILE: &str = "history.json";
+const SETTINGS_FILE: &str = "settings.json";
 const VERSION: u32 = 1;
 const SESSION_VERSION: u32 = 1;
 const HISTORY_VERSION: u32 = 1;
+const SETTINGS_VERSION: u32 = 1;
 
 #[derive(Serialize)]
 struct StoreRef<'a> {
@@ -48,6 +52,8 @@ pub struct SessionPane {
     pub headers: Vec<Row>,
     #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub body_mode: crate::model::BodyMode,
     #[serde(default)]
     pub group: String,
     #[serde(default)]
@@ -85,6 +91,18 @@ pub struct LoadedHistory {
     pub warning: Option<String>,
 }
 
+pub struct LoadedSettings {
+    pub settings: Settings,
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SettingsFile {
+    version: u32,
+    #[serde(flatten)]
+    settings: Settings,
+}
+
 #[derive(Serialize, Deserialize)]
 struct HistoryFile {
     version: u32,
@@ -97,6 +115,61 @@ pub fn session_path(store_path: &Path) -> PathBuf {
 
 pub fn history_path(store_path: &Path) -> PathBuf {
     store_path.with_file_name(HISTORY_FILE)
+}
+
+pub fn settings_path(store_path: &Path) -> PathBuf {
+    store_path.with_file_name(SETTINGS_FILE)
+}
+
+pub fn load_settings(path: &Path) -> LoadedSettings {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return LoadedSettings {
+                settings: Settings::default(),
+                warning: None,
+            };
+        }
+        Err(err) => {
+            return LoadedSettings {
+                settings: Settings::default(),
+                warning: Some(format!("Gagal membaca {}: {err}", path.display())),
+            };
+        }
+    };
+
+    match serde_json::from_str::<SettingsFile>(&text) {
+        Ok(file) if file.version == SETTINGS_VERSION => LoadedSettings {
+            settings: file.settings,
+            warning: None,
+        },
+        Ok(file) => {
+            let warning = corrupt_settings(
+                path,
+                format!("Versi settings {} tidak didukung", file.version),
+            );
+            LoadedSettings {
+                settings: Settings::default(),
+                warning: Some(warning),
+            }
+        }
+        Err(err) => {
+            let warning = corrupt_settings(path, format!("File settings tidak valid: {err}"));
+            LoadedSettings {
+                settings: Settings::default(),
+                warning: Some(warning),
+            }
+        }
+    }
+}
+
+pub fn save_settings(path: &Path, settings: &Settings) -> Result<()> {
+    let data = serde_json::to_vec_pretty(&SettingsFile {
+        version: SETTINGS_VERSION,
+        settings: settings.clone(),
+    })
+    .context("gagal serialisasi settings")?;
+    write_atomic(path, &data)
 }
 
 pub fn load_history(path: &Path) -> LoadedHistory {
@@ -299,6 +372,14 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     result
 }
 
+fn corrupt_settings(path: &Path, reason: String) -> String {
+    let backup = backup_path(path);
+    match fs::rename(path, &backup) {
+        Ok(()) => format!("{reason}; dibackup ke {}", backup.display()),
+        Err(err) => format!("{reason}; gagal membuat backup: {err}"),
+    }
+}
+
 fn corrupt_history(path: &Path, reason: String) -> String {
     let backup = backup_path(path);
     match fs::rename(path, &backup) {
@@ -407,7 +488,7 @@ fn backup_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Method, Row};
+    use crate::model::{BodyMode, Method, Row};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -436,6 +517,7 @@ mod tests {
                 enabled: true,
             }],
             body: "{\"a\":1}".to_string(),
+            body_mode: BodyMode::Raw,
             updated_at: 1,
         }
     }
@@ -624,6 +706,7 @@ mod tests {
                     }],
                     headers: Vec::new(),
                     body: String::new(),
+                    body_mode: BodyMode::Raw,
                     group: "Demo".to_string(),
                     current_name: Some("One".to_string()),
                     draft_title: None,
@@ -640,6 +723,7 @@ mod tests {
                         enabled: true,
                     }],
                     body: "{\"draft\":true}".to_string(),
+                    body_mode: BodyMode::Raw,
                     group: "General".to_string(),
                     current_name: None,
                     draft_title: Some("Draft".to_string()),
@@ -670,10 +754,59 @@ mod tests {
                 enabled: true,
             }],
             body: "{\"a\":1}".to_string(),
+            body_mode: BodyMode::Raw,
             status: Some(201),
             duration_ms: Some(42),
             error: None,
         }
+    }
+
+    #[test]
+    fn settings_roundtrip_and_defaults() {
+        let dir = temp_dir("settings-roundtrip");
+        let store = dir.join("collections.json");
+        let path = settings_path(&store);
+        assert_eq!(path, dir.join("settings.json"));
+
+        let missing = load_settings(&path);
+        assert_eq!(missing.settings.timeout_secs, 30);
+        assert_eq!(missing.settings.history_limit, 100);
+        assert!(missing.settings.highlight_json);
+        assert!(missing.warning.is_none());
+
+        let settings = Settings {
+            timeout_secs: 90,
+            history_limit: 25,
+            highlight_json: false,
+        };
+        save_settings(&path, &settings).unwrap();
+        let loaded = load_settings(&path);
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.settings.timeout_secs, 90);
+        assert_eq!(loaded.settings.history_limit, 25);
+        assert!(!loaded.settings.highlight_json);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn invalid_settings_is_backed_up_and_defaults_are_used() {
+        let dir = temp_dir("settings-corrupt");
+        let path = dir.join("settings.json");
+        fs::write(&path, b"not json").unwrap();
+
+        let loaded = load_settings(&path);
+        assert_eq!(loaded.settings.timeout_secs, 30);
+        assert!(loaded.warning.unwrap().contains("tidak valid"));
+        assert!(!path.exists());
+        assert!(fs::read_dir(&dir).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("settings.json.corrupt-")
+        }));
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

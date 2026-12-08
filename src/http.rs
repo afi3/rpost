@@ -1,16 +1,16 @@
-use std::sync::OnceLock;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use reqwest::Client;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::multipart::{Form, Part};
 use serde_json::Value;
 
-use crate::model::{Method, ResponseData, Row};
+use crate::model::{BodyMode, Method, ResponseData, Row};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TIMEOUT_SECS: u64 = 3600;
-static REQUEST_TIMEOUT: OnceLock<Duration> = OnceLock::new();
 const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PRETTY_BYTES: usize = 1024 * 1024;
 const MAX_BINARY_PREVIEW: usize = 4 * 1024;
@@ -23,6 +23,14 @@ pub struct RequestSpec {
     pub params: Vec<Row>,
     pub headers: Vec<Row>,
     pub body: String,
+    pub body_mode: BodyMode,
+    pub timeout_secs: u64,
+}
+
+#[derive(Debug)]
+enum RequestBody {
+    Text(String),
+    Multipart(Form),
 }
 
 #[derive(Debug)]
@@ -30,7 +38,7 @@ struct PreparedRequest {
     method: reqwest::Method,
     url: reqwest::Url,
     headers: HeaderMap,
-    body: Option<String>,
+    body: Option<RequestBody>,
 }
 
 #[derive(Debug, Default)]
@@ -38,10 +46,6 @@ struct BodyView {
     rendered: String,
     is_json: bool,
     is_binary: bool,
-}
-
-pub fn request_timeout() -> Duration {
-    REQUEST_TIMEOUT.get().copied().unwrap_or(DEFAULT_TIMEOUT)
 }
 
 fn parse_timeout(value: Option<&str>) -> Result<Duration> {
@@ -63,11 +67,16 @@ fn parse_timeout(value: Option<&str>) -> Result<Duration> {
     Ok(Duration::from_secs(seconds))
 }
 
+pub fn timeout_from_env() -> Result<Option<u64>> {
+    let Ok(value) = std::env::var("RP_TIMEOUT_SECS") else {
+        return Ok(None);
+    };
+    Ok(Some(parse_timeout(Some(&value))?.as_secs()))
+}
+
 pub fn build_client() -> Result<Client> {
-    let timeout = parse_timeout(std::env::var("RP_TIMEOUT_SECS").ok().as_deref())?;
-    let _ = REQUEST_TIMEOUT.set(timeout);
     Client::builder()
-        .timeout(timeout)
+        .timeout(DEFAULT_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(REDIRECT_LIMIT))
         .user_agent(concat!("rpost/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -76,6 +85,7 @@ pub fn build_client() -> Result<Client> {
 
 pub async fn execute(client: &Client, spec: RequestSpec) -> ResponseData {
     let start = Instant::now();
+    let timeout_secs = spec.timeout_secs;
     let prepared = match prepare(&spec) {
         Ok(prepared) => prepared,
         Err(message) => {
@@ -89,16 +99,20 @@ pub async fn execute(client: &Client, spec: RequestSpec) -> ResponseData {
 
     let mut request = client
         .request(prepared.method, prepared.url)
-        .headers(prepared.headers);
+        .headers(prepared.headers)
+        .timeout(Duration::from_secs(timeout_secs));
     if let Some(body) = prepared.body {
-        request = request.body(body);
+        request = match body {
+            RequestBody::Text(body) => request.body(body),
+            RequestBody::Multipart(form) => request.multipart(form),
+        };
     }
 
     let mut response = match request.send().await {
         Ok(response) => response,
         Err(err) => {
             return ResponseData {
-                error: Some(describe_error(&err)),
+                error: Some(describe_error(&err, timeout_secs)),
                 duration_ms: start.elapsed().as_millis(),
                 ..ResponseData::default()
             };
@@ -207,22 +221,31 @@ fn prepare(spec: &RequestSpec) -> Result<PreparedRequest, String> {
     }
 
     let mut body = None;
-    if spec.method.has_body() && !spec.body.trim().is_empty() {
-        let content_type = headers
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+    if spec.method.has_body() {
+        match spec.body_mode {
+            BodyMode::Raw => {
+                if !spec.body.trim().is_empty() {
+                    let content_type = headers
+                        .get(CONTENT_TYPE)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
 
-        let is_json = content_type.is_empty() || content_type.contains("json");
-        if is_json {
-            serde_json::from_str::<Value>(&spec.body)
-                .map_err(|err| format!("JSON body tidak valid: {err}"))?;
+                    let is_json = content_type.is_empty() || content_type.contains("json");
+                    if is_json {
+                        serde_json::from_str::<Value>(&spec.body)
+                            .map_err(|err| format!("JSON body tidak valid: {err}"))?;
+                    }
+                    if content_type.is_empty() {
+                        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                    }
+                    body = Some(RequestBody::Text(spec.body.clone()));
+                }
+            }
+            BodyMode::Multipart => {
+                body = Some(RequestBody::Multipart(build_multipart(&spec.body)?));
+            }
         }
-        if content_type.is_empty() {
-            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        }
-        body = Some(spec.body.clone());
     }
 
     let method = match spec.method {
@@ -243,9 +266,61 @@ fn prepare(spec: &RequestSpec) -> Result<PreparedRequest, String> {
     })
 }
 
-fn describe_error(err: &reqwest::Error) -> String {
+fn build_multipart(body: &str) -> Result<Form, String> {
+    let mut form = Form::new();
+    let mut parts = 0usize;
+
+    for (line_index, raw) in body.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            return Err(format!(
+                "Multipart baris {}: gunakan name=value atau name=@path",
+                line_index + 1
+            ));
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(format!(
+                "Multipart baris {}: nama field kosong",
+                line_index + 1
+            ));
+        }
+        let value = value.trim();
+        parts += 1;
+        if let Some(path) = value.strip_prefix('@') {
+            if path.is_empty() {
+                return Err(format!(
+                    "Multipart baris {}: path file kosong",
+                    line_index + 1
+                ));
+            }
+            let bytes =
+                std::fs::read(path).map_err(|err| format!("Gagal membaca file '{path}': {err}"))?;
+            let filename = Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file");
+            form = form.part(
+                name.to_string(),
+                Part::bytes(bytes).file_name(filename.to_string()),
+            );
+        } else {
+            form = form.text(name.to_string(), value.to_string());
+        }
+    }
+
+    if parts == 0 {
+        return Err("Multipart kosong: isi name=value atau name=@path".to_string());
+    }
+    Ok(form)
+}
+
+fn describe_error(err: &reqwest::Error, timeout_secs: u64) -> String {
     if err.is_timeout() {
-        format!("Timeout {} detik", request_timeout().as_secs())
+        format!("Timeout {timeout_secs} detik")
     } else if err.is_connect() {
         format!("Gagal terhubung: {err}")
     } else {
@@ -323,6 +398,7 @@ fn hex_dump(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::now_ms;
 
     #[test]
     fn parses_timeout_environment_value() {
@@ -345,6 +421,15 @@ mod tests {
             params: Vec::new(),
             headers: Vec::new(),
             body: String::new(),
+            body_mode: BodyMode::Raw,
+            timeout_secs: 30,
+        }
+    }
+
+    fn text_body(prepared: &PreparedRequest) -> Option<&str> {
+        match &prepared.body {
+            Some(RequestBody::Text(body)) => Some(body),
+            _ => None,
         }
     }
 
@@ -395,7 +480,7 @@ mod tests {
             prepared.headers.get(CONTENT_TYPE).unwrap(),
             "application/json"
         );
-        assert_eq!(prepared.body.as_deref(), Some("{\"a\":1}"));
+        assert_eq!(text_body(&prepared), Some("{\"a\":1}"));
     }
 
     #[test]
@@ -407,7 +492,7 @@ mod tests {
 
         let prepared = prepare(&request).unwrap();
         assert_eq!(prepared.headers.get(CONTENT_TYPE).unwrap(), "text/plain");
-        assert_eq!(prepared.body.as_deref(), Some("not json"));
+        assert_eq!(text_body(&prepared), Some("not json"));
     }
 
     #[test]
@@ -503,6 +588,94 @@ mod tests {
             stream.flush().unwrap();
         });
         (format!("http://{address}/"), handle)
+    }
+
+    #[test]
+    fn multipart_requires_valid_lines() {
+        let mut request = spec("https://example.com");
+        request.method = Method::Post;
+        request.body_mode = BodyMode::Multipart;
+        request.body = "not-a-part".to_string();
+        assert!(prepare(&request).unwrap_err().contains("Multipart baris 1"));
+    }
+
+    fn serve_capture() -> (
+        String,
+        std::sync::mpsc::Receiver<Vec<u8>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut data = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            let mut expected = None;
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buffer[..read]);
+                if expected.is_none()
+                    && let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let header_end = position + 4;
+                    let headers = String::from_utf8_lossy(&data[..header_end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    expected = Some(header_end + length);
+                }
+                if expected.is_some_and(|expected| data.len() >= expected) {
+                    break;
+                }
+            }
+            let _ = tx.send(data);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+        });
+        (format!("http://{address}/"), rx, handle)
+    }
+
+    #[tokio::test]
+    async fn execute_sends_multipart_text_and_file() {
+        let (url, capture, handle) = serve_capture();
+        let path = std::env::temp_dir().join(format!(
+            "rpost-multipart-{}-{}.txt",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::write(&path, b"file-content").unwrap();
+        let mut request = spec(&url);
+        request.method = Method::Post;
+        request.body_mode = BodyMode::Multipart;
+        request.body = format!("name=Ada\nfile=@{}", path.display());
+
+        let client = build_client().unwrap();
+        let data = execute(&client, request).await;
+        let raw = capture.recv().unwrap();
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(data.status, Some(200));
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("name=\"name\""));
+        assert!(text.contains("Ada"));
+        assert!(text.contains("name=\"file\""));
+        assert!(text.contains("file-content"));
     }
 
     #[tokio::test]

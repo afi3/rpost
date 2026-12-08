@@ -3,13 +3,15 @@ use std::collections::HashMap;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
     Block, Cell, Clear, List, ListItem, ListState, Paragraph, Row as TableRow, Table, Tabs, Wrap,
 };
 use tui_input::Input;
 
-use crate::app::{App, HELP_TEXT, HitAreas, RequestPane, SidebarRow, TableHit};
+use crate::app::{
+    App, AuthField, HELP_TEXT, HitAreas, RequestPane, SettingsField, SidebarRow, TableHit,
+};
 use crate::model::{
     Col, ConfirmKind, EditTarget, Focus, PaneMode, RequestSection, ResponseView, SaveField,
     StatusLevel, format_age, now_ms,
@@ -72,6 +74,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.rename_collection.is_some() {
         draw_rename_collection_popup(frame, app, area);
+    }
+    if app.auth_dialog.is_some() {
+        draw_auth_popup(frame, app, area);
+    }
+    if app.settings_dialog.is_some() {
+        draw_settings_popup(frame, app, area);
     }
     if app.export_dialog.is_some() {
         draw_export_popup(frame, app, area);
@@ -287,10 +295,11 @@ fn draw_request(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let active = app.active_tab;
     let focus = app.focus;
+    let highlight_json = app.settings.highlight_json;
     let (pane, hit) = (&mut app.tabs[active], &mut app.hit);
     draw_method_url(frame, pane, hit, focus, top_area);
     draw_sections(frame, pane, hit, focus, sections_area);
-    draw_request_content(frame, pane, hit, focus, content_area);
+    draw_request_content(frame, pane, hit, focus, content_area, highlight_json);
 }
 
 fn draw_method_url(
@@ -409,10 +418,16 @@ fn draw_request_content(
     hit: &mut HitAreas,
     focus: Focus,
     area: Rect,
+    highlight_json: bool,
 ) {
     let focused = focus == Focus::RequestContent;
+    let title = if pane.section == RequestSection::Body {
+        format!("Body · {}", pane.body_mode.label())
+    } else {
+        pane.section.title().to_string()
+    };
     let block = Block::bordered()
-        .title(pane.section.title())
+        .title(title)
         .border_style(border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -421,7 +436,7 @@ fn draw_request_content(
         RequestSection::Params | RequestSection::Headers => {
             draw_table(frame, pane, hit, inner, pane.section);
         }
-        RequestSection::Body => draw_body(frame, pane, hit, inner),
+        RequestSection::Body => draw_body(frame, pane, hit, inner, highlight_json),
     }
 }
 
@@ -545,7 +560,13 @@ fn draw_table(
     }
 }
 
-fn draw_body(frame: &mut Frame, pane: &mut RequestPane, hit: &mut HitAreas, area: Rect) {
+fn draw_body(
+    frame: &mut Frame,
+    pane: &mut RequestPane,
+    hit: &mut HitAreas,
+    area: Rect,
+    highlight_json: bool,
+) {
     hit.body = area;
     if matches!(pane.mode, PaneMode::Editing(EditTarget::Body)) {
         frame.render_widget(&pane.body, area);
@@ -556,15 +577,99 @@ fn draw_body(frame: &mut Frame, pane: &mut RequestPane, hit: &mut HitAreas, area
             frame.set_cursor_position((x, y));
         }
     } else {
-        let lines: Vec<Line> = pane
-            .body
-            .lines()
-            .iter()
-            .map(|line| Line::from(line.as_str()))
-            .collect();
-        frame.render_widget(Paragraph::new(lines).scroll((pane.body_scroll, 0)), area);
+        let text = pane.body_text();
+        let body = if highlight_json
+            && pane.body_mode == crate::model::BodyMode::Raw
+            && serde_json::from_str::<serde_json::Value>(&text).is_ok()
+        {
+            Text::from(json_lines(&text))
+        } else {
+            Text::raw(text)
+        };
+        frame.render_widget(Paragraph::new(body).scroll((pane.body_scroll, 0)), area);
         pane.body_view_height = area.height;
     }
+}
+
+fn json_lines(text: &str) -> Vec<Line<'static>> {
+    text.lines().map(json_line).collect()
+}
+
+fn json_line(line: &str) -> Line<'static> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut spans = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let current = chars[index];
+        if current == '"' {
+            let start = index;
+            index += 1;
+            while index < chars.len() {
+                if chars[index] == '\\' {
+                    index = (index + 2).min(chars.len());
+                } else if chars[index] == '"' {
+                    index += 1;
+                    break;
+                } else {
+                    index += 1;
+                }
+            }
+            let token: String = chars[start..index].iter().collect();
+            let mut lookahead = index;
+            while lookahead < chars.len() && chars[lookahead].is_whitespace() {
+                lookahead += 1;
+            }
+            let is_key = lookahead < chars.len() && chars[lookahead] == ':';
+            let style = if is_key {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Green)
+            };
+            spans.push(Span::styled(token, style));
+        } else if current.is_ascii_digit() || current == '-' {
+            let start = index;
+            index += 1;
+            while index < chars.len()
+                && (chars[index].is_ascii_digit()
+                    || chars[index] == '.'
+                    || chars[index] == 'e'
+                    || chars[index] == 'E'
+                    || chars[index] == '+'
+                    || chars[index] == '-')
+            {
+                index += 1;
+            }
+            spans.push(Span::styled(
+                chars[start..index].iter().collect::<String>(),
+                Style::default().fg(Color::Yellow),
+            ));
+        } else if current.is_alphabetic() {
+            let start = index;
+            index += 1;
+            while index < chars.len() && chars[index].is_alphabetic() {
+                index += 1;
+            }
+            let token: String = chars[start..index].iter().collect();
+            let style = if matches!(token.as_str(), "true" | "false" | "null") {
+                Style::default().fg(Color::Magenta)
+            } else {
+                Style::default()
+            };
+            spans.push(Span::styled(token, style));
+        } else if current.is_whitespace() {
+            spans.push(Span::raw(current.to_string()));
+            index += 1;
+        } else {
+            spans.push(Span::styled(
+                current.to_string(),
+                Style::default().fg(Color::DarkGray),
+            ));
+            index += 1;
+        }
+    }
+    Line::from(spans)
 }
 
 fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -626,6 +731,7 @@ fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
         .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan));
     frame.render_widget(tabs, tabs_area);
 
+    let highlight_json = app.settings.highlight_json;
     let pane = app.pane_mut();
     let (content_area, prompt_area) = if pane.search_input.is_some() {
         let [content, prompt] =
@@ -716,8 +822,13 @@ fn draw_response(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             frame.render_widget(paragraph, content_area);
         } else {
-            let mut paragraph = Paragraph::new(response.rendered.as_str())
-                .scroll((pane.response_scroll, pane.response_hscroll));
+            let body = if response.is_json && highlight_json {
+                Text::from(json_lines(&response.rendered))
+            } else {
+                Text::raw(response.rendered.as_str())
+            };
+            let mut paragraph =
+                Paragraph::new(body).scroll((pane.response_scroll, pane.response_hscroll));
             if pane.response_wrap {
                 paragraph = paragraph.wrap(Wrap { trim: false });
             }
@@ -933,6 +1044,139 @@ fn draw_rename_collection_popup(frame: &mut Frame, app: &App, area: Rect) {
         return;
     };
     draw_input_line(frame, inner, &dialog.input, "Nama: ", true);
+}
+
+fn draw_auth_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(dialog) = &app.auth_dialog else {
+        return;
+    };
+    let fields = App::auth_fields(dialog.kind);
+    let width = (area.width * 3 / 5).clamp(40, 64).min(area.width);
+    let height = (fields.len() as u16 + 3).min(area.height);
+    let rect = centered_rect(width, height, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Auth");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let mut constraints: Vec<Constraint> = fields.iter().map(|_| Constraint::Length(1)).collect();
+    constraints.push(Constraint::Min(0));
+    let rows = Layout::vertical(constraints).split(inner);
+    for (index, field) in fields.iter().enumerate() {
+        let focused = dialog.field == *field;
+        match field {
+            AuthField::Kind => {
+                let style = if focused {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    Style::default()
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled("Kind: ", Style::default().fg(Color::DarkGray)),
+                        Span::styled("◀ ", style),
+                        Span::styled(dialog.kind.label(), style),
+                        Span::styled(" ▶", style),
+                    ])),
+                    rows[index],
+                );
+            }
+            AuthField::Location => {
+                let style = if focused {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    Style::default()
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled("Location: ", Style::default().fg(Color::DarkGray)),
+                        Span::styled("◀ ", style),
+                        Span::styled(dialog.location.label(), style),
+                        Span::styled(" ▶", style),
+                    ])),
+                    rows[index],
+                );
+            }
+            AuthField::Username => {
+                draw_input_line(frame, rows[index], &dialog.username, "Username: ", focused)
+            }
+            AuthField::Password => {
+                draw_input_line(frame, rows[index], &dialog.password, "Password: ", focused)
+            }
+            AuthField::Token => {
+                draw_input_line(frame, rows[index], &dialog.token, "Token: ", focused)
+            }
+            AuthField::Key => draw_input_line(frame, rows[index], &dialog.key, "Key: ", focused),
+            AuthField::Value => {
+                draw_input_line(frame, rows[index], &dialog.value, "Value: ", focused)
+            }
+        }
+    }
+    frame.render_widget(
+        Paragraph::new("Tab/↑↓ ganti field · ←/→ ubah · Enter simpan · Esc batal")
+            .style(Style::default().fg(Color::DarkGray)),
+        rows[fields.len()],
+    );
+}
+
+fn draw_settings_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(dialog) = &app.settings_dialog else {
+        return;
+    };
+    let width = (area.width * 3 / 5).clamp(40, 64).min(area.width);
+    let rect = centered_rect(width, 6, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Settings");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .split(inner);
+    draw_input_line(
+        frame,
+        rows[0],
+        &dialog.timeout,
+        "Timeout (detik): ",
+        dialog.field == SettingsField::Timeout,
+    );
+    draw_input_line(
+        frame,
+        rows[1],
+        &dialog.history_limit,
+        "Batas riwayat: ",
+        dialog.field == SettingsField::HistoryLimit,
+    );
+    let style = if dialog.field == SettingsField::Highlight {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default()
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("Highlight JSON: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                if dialog.highlight_json {
+                    "[x] aktif"
+                } else {
+                    "[ ] nonaktif"
+                },
+                style,
+            ),
+        ])),
+        rows[2],
+    );
+    frame.render_widget(
+        Paragraph::new("Tab/↑↓ ganti field · Space toggle · Enter simpan · Esc batal")
+            .style(Style::default().fg(Color::DarkGray)),
+        rows[3],
+    );
 }
 
 fn draw_export_popup(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1188,6 +1432,12 @@ fn hints(app: &App) -> String {
     if app.rename_group.is_some() || app.rename_collection.is_some() {
         return "Enter rename · Esc batal".to_string();
     }
+    if app.auth_dialog.is_some() {
+        return "Tab/↑↓ ganti field · ←/→ ubah · Enter simpan · Esc batal".to_string();
+    }
+    if app.settings_dialog.is_some() {
+        return "Tab/↑↓ ganti field · Space toggle · Enter simpan · Esc batal".to_string();
+    }
     if app.import_dialog.is_some() {
         return "Ctrl+S/F5 import · Enter baris baru · Esc batal".to_string();
     }
@@ -1207,7 +1457,7 @@ fn hints(app: &App) -> String {
 
     match app.pane().mode {
         PaneMode::Editing(EditTarget::Body) => {
-            "Esc simpan · Enter baris baru · Ctrl+F format · Ctrl+S kirim".to_string()
+            "Esc simpan · Enter baris baru · F6 mode · Ctrl+F format · Ctrl+S kirim".to_string()
         }
         PaneMode::Editing(_) => "Esc simpan · Tab berikutnya · Ctrl+S kirim".to_string(),
         PaneMode::Loading => "Esc batalkan".to_string(),
@@ -1271,7 +1521,7 @@ mod tests {
     use super::*;
     use crate::app::{App, ExportDialog, MoveDialog, RenameCollectionDialog, RenameGroupDialog};
     use crate::model::{
-        Collection, EditTarget, Focus, HistoryEntry, Method, PaneMode, ResponseData, Row,
+        BodyMode, Collection, EditTarget, Focus, HistoryEntry, Method, PaneMode, ResponseData, Row,
     };
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
@@ -1429,6 +1679,7 @@ mod tests {
                 params: Vec::new(),
                 headers: Vec::new(),
                 body: String::new(),
+                body_mode: BodyMode::Raw,
                 updated_at: 0,
             }],
             Vec::new(),
@@ -1562,6 +1813,7 @@ mod tests {
                 params: Vec::new(),
                 headers: Vec::new(),
                 body: String::new(),
+                body_mode: BodyMode::Raw,
                 updated_at: 0,
             }],
             Vec::new(),
@@ -1631,6 +1883,7 @@ mod tests {
             params: Vec::new(),
             headers: Vec::new(),
             body: String::new(),
+            body_mode: BodyMode::Raw,
             status: Some(200),
             duration_ms: Some(5),
             error: None,
@@ -1658,6 +1911,7 @@ mod tests {
             params: Vec::new(),
             headers: Vec::new(),
             body: String::new(),
+            body_mode: BodyMode::Raw,
             status: Some(200),
             duration_ms: Some(1),
             error: None,
@@ -1709,6 +1963,7 @@ mod tests {
                     params: Vec::new(),
                     headers: Vec::new(),
                     body: String::new(),
+                    body_mode: BodyMode::Raw,
                     updated_at: 0,
                 },
                 Collection {
@@ -1719,6 +1974,7 @@ mod tests {
                     params: Vec::new(),
                     headers: Vec::new(),
                     body: String::new(),
+                    body_mode: BodyMode::Raw,
                     updated_at: 0,
                 },
                 Collection {
@@ -1729,6 +1985,7 @@ mod tests {
                     params: Vec::new(),
                     headers: Vec::new(),
                     body: String::new(),
+                    body_mode: BodyMode::Raw,
                     updated_at: 0,
                 },
             ],
@@ -1764,6 +2021,7 @@ mod tests {
                     params: Vec::new(),
                     headers: Vec::new(),
                     body: String::new(),
+                    body_mode: BodyMode::Raw,
                     updated_at: 0,
                 },
                 Collection {
@@ -1774,6 +2032,7 @@ mod tests {
                     params: Vec::new(),
                     headers: Vec::new(),
                     body: String::new(),
+                    body_mode: BodyMode::Raw,
                     updated_at: 0,
                 },
             ],
@@ -1893,6 +2152,7 @@ mod tests {
             params: Vec::new(),
             headers: Vec::new(),
             body: String::new(),
+            body_mode: BodyMode::Raw,
             status: Some(200),
             duration_ms: Some(17),
             error: None,
@@ -1906,6 +2166,84 @@ mod tests {
         assert!(text.contains("200"));
         assert!(text.contains("https://history.example/items"));
         assert!(text.contains("Enter buka"));
+    }
+
+    #[test]
+    fn json_highlight_styles_keys_values_and_literals() {
+        let line = json_line(r#"{"a": 1, "b": true, "c": null, "d": "x"}"#);
+        let mut key_cyan = false;
+        let mut number_yellow = false;
+        let mut literal_magenta = false;
+        let mut string_green = false;
+        for span in &line.spans {
+            match span.content.as_ref() {
+                "\"a\"" | "\"b\"" | "\"c\"" | "\"d\"" => {
+                    key_cyan |= span.style.fg == Some(Color::Cyan);
+                }
+                "1" => number_yellow |= span.style.fg == Some(Color::Yellow),
+                "true" | "null" => literal_magenta |= span.style.fg == Some(Color::Magenta),
+                "\"x\"" => string_green |= span.style.fg == Some(Color::Green),
+                _ => {}
+            }
+        }
+        assert!(key_cyan);
+        assert!(number_yellow);
+        assert!(literal_magenta);
+        assert!(string_green);
+    }
+
+    #[test]
+    fn renders_body_multipart_mode_title() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.pane_mut().section = RequestSection::Body;
+        app.pane_mut().body_mode = BodyMode::Multipart;
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Body · Multipart"));
+    }
+
+    #[test]
+    fn renders_settings_dialog() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.open_settings();
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Settings"));
+        assert!(text.contains("Timeout (detik): 30"));
+        assert!(text.contains("Batas riwayat: 100"));
+        assert!(text.contains("Highlight JSON"));
+    }
+
+    #[test]
+    fn renders_auth_dialog() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.open_auth();
+        if let Some(dialog) = &mut app.auth_dialog {
+            dialog.kind = crate::app::AuthKind::ApiKey;
+            dialog.key = tui_input::Input::new("X-API-Key".to_string());
+            dialog.value = tui_input::Input::new("secret".to_string());
+        }
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Auth"));
+        assert!(text.contains("API key"));
+        assert!(text.contains("X-API-Key"));
+        assert!(text.contains("secret"));
     }
 
     #[test]
@@ -1957,6 +2295,7 @@ mod tests {
                 params: Vec::new(),
                 headers: Vec::new(),
                 body: String::new(),
+                body_mode: BodyMode::Raw,
                 updated_at: 0,
             }],
             vec!["Empty".to_string()],
@@ -1982,6 +2321,7 @@ mod tests {
                 params: Vec::new(),
                 headers: Vec::new(),
                 body: String::new(),
+                body_mode: BodyMode::Raw,
                 updated_at: 0,
             }],
             Vec::new(),

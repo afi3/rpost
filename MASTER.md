@@ -16,11 +16,12 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Beberapa request tab terbuka sekaligus; tiap tab punya builder, response, dan status loading sendiri; urutan tab bisa diubah dan tab lain bisa ditutup sekaligus.
 - Koleksi tersimpan dalam **group**; sidebar berbentuk pohon group → collection, bisa difilter per group dan dicari.
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
-- Request builder: URL, query params, headers, raw JSON body; urutan baris params/headers bisa digeser; format JSON body dengan `Ctrl+F`.
-- Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
+- Request builder: URL, query params, headers, raw JSON body, dan multipart body dengan file upload; urutan baris params/headers bisa digeser; format JSON body dengan `Ctrl+F`.
+- Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, pencarian body, dan JSON syntax highlighting.
 - Koleksi: simpan, muat, timpa, hapus, rename, duplikasi, geser urutan, urutkan alfabetis, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
 - Group kosong tetap ditampilkan dan disimpan; urutan group dapat diubah dan diurutkan alfabetis.
-- Import perintah `curl` satu baris ke tab baru.
+- Auth UI Basic/Bearer/API key (menulis header/parameter request).
+- Import perintah `curl` satu baris ke tab baru, termasuk `-F`/`-T`.
 - Navigasi keyboard penuh, ditambah klik, scroll, drag tab, dan drag baris sidebar dengan mouse.
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
 - Penanda tab dirty, konfirmasi tutup/keluar, dan duplikasi tab.
@@ -28,15 +29,16 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Session restore: tab, builder yang belum disimpan, tab aktif, expanded group, filter group, dan query sidebar dipulihkan saat start.
 - Riwayat request: 100 entri terakhir, overlay `H`, buka entri ke tab baru, dan hapus entri.
 - Copy URL/body/response via OSC52 dan overlay bantuan `?`.
+- Settings overlay `S`: timeout, batas riwayat, dan toggle JSON highlighting; disimpan di `settings.json`.
 
 ### 1.2 Non-goals (jangan diimplementasikan)
 
-- Auth UI (Bearer/Basic/API key), OAuth, cookie jar. Import `-u` hanya mengisi header Basic.
-- Multipart/form-data, upload/download file, import `curl -F/-T`.
+- OAuth2, cookie jar, dan penyimpanan auth terpisah dari header/parameter.
+- Download/simpan response ke file.
 - Proxy, environment variables, variable interpolation.
 - Import/export Postman/OpenAPI, folder bertingkat.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
-- Syntax highlighting, plugin, pengaturan UI.
+- Plugin system dan pengaturan UI lanjutan selain settings overlay.
 
 ---
 
@@ -47,7 +49,7 @@ Versi di bawah adalah versi crates.io per 2026-12-06 dan sudah dicek saling komp
 ```toml
 [package]
 name = "rpost"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.88"
 
@@ -61,7 +63,7 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 ratatui-textarea = "0.9.5"
 tui-input = "0.15.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "json", "gzip"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "json", "gzip", "multipart"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
@@ -78,6 +80,7 @@ Alasan keputusan:
 | `ratatui-textarea` | Editor multiline untuk Body; 0.9.x kompatibel dengan ratatui 0.30 |
 | `tui-input` | Line editor untuk URL, sel tabel, nama/group, import curl |
 | `reqwest` `rustls` | TLS portabel tanpa OpenSSL runtime; binary Linux tidak bergantung `libssl` |
+| `reqwest` `multipart` | Multipart form + file upload |
 | `reqwest` tanpa `system-proxy` | Proxy adalah non-goal; perilaku deterministik |
 | `serde` fitur `derive` | Schema storage |
 
@@ -109,6 +112,7 @@ Aturan dependensi: `model` tidak mengimpor modul lain; `app` boleh mengimpor `mo
 enum Method { Get, Post, Put, Patch, Delete, Head, Options }
 enum Focus { Sidebar, Method, Url, Sections, RequestContent, Response }
 enum RequestSection { Params, Headers, Body }
+enum BodyMode { Raw, Multipart }
 enum PaneMode { Normal, Editing(EditTarget), Loading }
 enum EditTarget { Url, ParamCell { row: usize, col: Col }, HeaderCell { row: usize, col: Col }, Body }
 enum Col { Key, Value }
@@ -124,6 +128,7 @@ struct Collection {
     params: Vec<Row>,
     headers: Vec<Row>,
     body: String,
+    body_mode: BodyMode,
     updated_at: u64,     // epoch milliseconds
 }
 struct ResponseData {
@@ -151,6 +156,7 @@ struct RequestPane {
     params: Vec<Row>,
     headers: Vec<Row>,
     body: TextArea<'static>,
+    body_mode: BodyMode,
     section: RequestSection,
     mode: PaneMode,
     response: Option<ResponseData>,
@@ -253,6 +259,14 @@ Aturan: `current_name` hanya berubah saat memuat koleksi atau menyimpan berhasil
 
 - Body dikirim hanya untuk `POST`, `PUT`, `PATCH`.
 - `GET`, `DELETE`, `HEAD`, dan `OPTIONS` mengabaikan body.
+- `F6` mengganti `BodyMode`: `Raw` atau `Multipart`.
+- `Raw`: JSON/teks seperti sebelumnya.
+- `Multipart`: body diedit sebagai teks, satu part per baris:
+  - `name=value` → text part.
+  - `name=@/path/file` → file part; file dibaca saat kirim.
+  - Baris kosong dan `# komentar` diabaikan.
+  - Nama field kosong, format salah, file tidak terbaca, atau tidak ada part → blokir kirim dengan error.
+  - Boundary dan `Content-Type: multipart/form-data` dibuat otomatis oleh reqwest.
 - Jika body non-kosong dan `Content-Type` efektif mengandung `application/json`:
   - Parse dengan `serde_json::from_str::<serde_json::Value>`.
   - Gagal → blokir kirim, tampilkan `JSON body tidak valid: <error>`.
@@ -308,6 +322,7 @@ Perintah `I` membuka editor multiline. `Ctrl+S`/`F5`/`Ctrl+Enter` memanggil `cur
 
 - `curl` opsional; URL posisional atau `--url`.
 - `-X/--request`, `-H/--header`, `-d/--data/--data-raw/--data-binary/--data-urlencode`, `--json`.
+- `-F/--form/--form-string` → multipart text/file; `-T/--upload-file` → multipart PUT `file=@path`.
 - `-I/--head` → method `HEAD`; `-X HEAD`/`-X OPTIONS` juga didukung.
 - `-G/--get` memindahkan data ke params.
 - `-u/--user` → `Authorization: Basic ...` (base64 internal).
@@ -315,7 +330,7 @@ Perintah `I` membuka editor multiline. `Ctrl+S`/`F5`/`Ctrl+Enter` memanggil `cur
 - Kutip tunggal/ganda, escape backslash, line continuation `\` + newline.
 - Dialog import berupa editor multiline: paste mempertahankan newline, termasuk body JSON multi-baris.
 - Flag umum yang diabaikan: `-s`, `-S`, `-L`, `-k`, `-v`, `-i`, `--compressed`, `--http2`.
-- Ditolak dengan pesan: `-F/--form`, `-T/--upload-file`, `-K/--config`, data `@file`.
+- Ditolak dengan pesan: `-K/--config`, data `@file`.
 - Body data tanpa header → `Content-Type: application/x-www-form-urlencoded`.
 - `--json` → body JSON + `Content-Type: application/json`.
 - `-X GET`/`DELETE`/`HEAD`/`OPTIONS` dengan body → error (body akan diabaikan oleh client).
@@ -328,6 +343,7 @@ Perintah `I` membuka editor multiline. `Ctrl+S`/`F5`/`Ctrl+Enter` memanggil `cur
 - Method ditulis `-X <METHOD>`; URL yang diekspor adalah URL final (params enabled sudah di-append).
 - Header enabled + key non-kosong diekspor; duplikat case-insensitive: baris terakhir menang.
 - Body hanya untuk POST/PUT/PATCH; jika belum ada `Content-Type`, tambahkan `application/json`.
+- Multipart diekspor sebagai `-F` per baris; `Content-Type` dihapus karena boundary dibuat curl.
 - Body memakai `--data-raw` agar newline tidak dihapus curl.
 - Semua argumen di-shell-quote dengan kutip tunggal; `'` di-escape.
 - `Enter` / `c` / `y` menyalin command ke clipboard host via OSC52; `Esc` tutup; `j/k`, `PgUp/PgDn`, `g/G` scroll preview.
@@ -419,6 +435,9 @@ Warna:
 | `I` | Buka dialog import curl |
 | `E` | Buka preview export curl |
 | `H` | Buka/tutup riwayat request |
+| `A` | Buka dialog Auth |
+| `S` | Buka dialog Settings |
+| `F6` | Toggle body Raw/Multipart |
 | `/` (riwayat) | Cari URL/method/status/error |
 | `y` | Copy URL/body/response sesuai fokus (OSC52) |
 | `?` | Buka/tutup overlay bantuan |
@@ -458,6 +477,7 @@ Warna:
 | Params/Headers | `Shift+Up` / `Shift+Down` | Geser urutan baris |
 | Body | `i`/`Enter` | Mulai edit body |
 | Body | `Ctrl+F` | Format JSON body |
+| Body | `F6` | Toggle Raw/Multipart |
 | Body (tidak edit) | `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Scroll preview |
 | Response | `j`/`k`, `PgUp`/`PgDn`, `g`/`G` | Scroll vertikal |
 | Response | `h`/`l` | Scroll horizontal (wrap off) |
@@ -660,6 +680,53 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Selection tetap pada group/collection yang sama bila masih terlihat.
 - Status sukses: `Group diurutkan`.
 
+### 7.21 Auth UI
+
+- `A` membuka dialog Auth dengan `Kind`, field sesuai kind, dan `Location` untuk API key.
+- Kind: `None`, `Basic`, `Bearer`, `API key`.
+- Basic mengisi `Authorization: Basic base64(username:password)`.
+- Bearer mengisi `Authorization: Bearer <token>`.
+- API key mengisi header `key: value` atau menambah/mengganti query param `key=value`.
+- Sebelum menyimpan auth, semua header `Authorization` lama dihapus; Basic/Bearer menulis ulang satu header.
+- Bearer tanpa token dan API key tanpa nama key ditolak; dialog tetap terbuka.
+- Perubahan langsung menandai tab dirty dan tersimpan lewat collection/session/history karena auth direpresentasikan sebagai header/param.
+- Saat dialog dibuka, Basic/Bearer diinferensi dari header `Authorization`; API key tidak dapat diinferensi dan dimulai dari field kosong.
+- OAuth2, cookie jar, dan penyimpanan auth terpisah tetap non-goal.
+
+### 7.22 Multipart body
+
+- `F6` mengganti body mode `Raw` ↔ `Multipart`; tab menjadi dirty.
+- Judul panel menampilkan `Body · Raw` atau `Body · Multipart`.
+- Format baris:
+  - `name=value`
+  - `name=@/path/file`
+  - `# komentar` / baris kosong diabaikan.
+- File dibaca dari path relatif cwd saat request dikirim. File tidak dibaca saat mengetik.
+- Kirim multipart hanya untuk `POST`/`PUT`/`PATCH`.
+- Error format/file kosong/tidak ada part memblokir request dan tampil di response.
+- Import `curl -F`/`-T` mengisi body mode Multipart; export menghasilkan `-F`.
+- Response download/simpan file tetap non-goal.
+
+### 7.23 Settings
+
+- `S` membuka overlay Settings.
+- Field: `Timeout (detik)`, `Batas riwayat`, `Highlight JSON`.
+- Timeout valid 1–3600; batas riwayat 1–1000.
+- `Tab`/`Up`/`Down` pindah field; `Space`/`Left`/`Right` toggle highlight; `Enter` simpan; `Esc` batal.
+- Nilai diterapkan langsung: timeout request berikutnya, pemotongan history, dan highlighting.
+- Disimpan atomik ke `settings.json`.
+- `RP_TIMEOUT_SECS` mengoverride timeout dari settings saat startup; settings overlay mengubah nilai runtime dan file.
+- Settings korup → backup `settings.json.corrupt-<epoch_ms>` + default + warning.
+- Plugin system dan halaman settings lanjutan tetap non-goal.
+
+### 7.24 JSON syntax highlighting
+
+- Response body JSON di-highlight jika `highlight_json = true` dan tidak ada pencarian aktif.
+- Request body preview di-highlight jika JSON valid, mode Raw, dan highlighting aktif.
+- Warna: key `Cyan` bold, string `Green`, angka `Yellow`, `true`/`false`/`null` `Magenta`, punctuation `DarkGray`.
+- Mode edit body tetap plain text; highlighting hanya pada preview/response.
+- Pencarian response memakai highlight pencarian dan menonaktifkan syntax highlight sementara.
+
 ---
 
 ## 8. Storage
@@ -688,6 +755,7 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
       "params": [{ "key": "page", "value": "1", "enabled": true }],
       "headers": [{ "key": "Accept", "value": "application/json", "enabled": true }],
       "body": "",
+      "body_mode": "raw",
       "updated_at": 1765000000000
     }
   ]
@@ -733,6 +801,7 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
       "params": [{ "key": "page", "value": "1", "enabled": true }],
       "headers": [{ "key": "Accept", "value": "application/json", "enabled": true }],
       "body": "{\"name\":\"baru\"}",
+      "body_mode": "raw",
       "group": "Demo",
       "current_name": null,
       "draft_title": "Draft",
@@ -762,6 +831,25 @@ Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
 - File hilang → daftar kosong. JSON tidak valid / versi tidak didukung → backup `history.json.corrupt-<epoch_ms>`, mulai kosong, warning digabung dengan warning file lain.
 - Save memakai pola atomik §8.4. App membatasi 100 entri terbaru.
 - `history.json` bukan sumber koleksi/session.
+
+### 8.7 Settings file
+
+- Path: `settings.json` di direktori yang sama dengan collections.
+- Schema:
+
+```json
+{
+  "version": 1,
+  "timeout_secs": 30,
+  "history_limit": 100,
+  "highlight_json": true
+}
+```
+
+- File hilang → default (30 detik, 100 history, highlight aktif).
+- Invalid/versi tidak didukung → backup `settings.json.corrupt-<epoch_ms>`, default, warning.
+- Nilai di-clamp saat dipakai: timeout 1–3600, history 1–1000.
+- Save atomik memakai pola §8.4.
 
 ---
 
@@ -843,11 +931,11 @@ cargo test
 
 | Modul | Kasus |
 |---|---|
-| `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
-| `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing `RP_TIMEOUT_SECS` |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
-| `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
-| `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab/sidebar; wheel response; help overlay; history overlay; clear-history confirm; rename collection |
+| `storage` | Round-trip + group + body_mode; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session/history/settings round-trip, missing, dan korup → backup |
+| `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing timeout; multipart text/file; error format/file |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; auth Basic/Bearer/API key; body mode toggle; settings save/trim; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
+| `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, `-F`, `-T`, kutip/escape, line continuation, body JSON multi-baris, `@file` data ditolak. Export: params, header dedup, default Content-Type, `-F`, `--data-raw`, shell quoting |
+| `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab/sidebar; wheel response; help/history/auth/settings overlay; clear-history confirm; rename collection; JSON highlight spans |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
 ### 10.3 Instalasi
@@ -900,6 +988,9 @@ checksums.txt
 | Format body | Body minified → `Ctrl+F` → pretty JSON dan status `Body JSON diformat`; JSON invalid tidak berubah |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
 | History | Kirim request → `H` → status/durasi/usia/URL tampil → `/` filter → Enter → tab `History`; restart → entry tetap; `d` menghapus; `D` + `y` menghapus semua |
+| Auth | `A` → Bearer/token → Enter → header Authorization; API key header/query tersimpan |
+| Multipart | `F6` → body `name=Ada` + `file=@path` → kirim → server menerima multipart + file |
+| Settings | `S` → timeout/history/highlight → Enter → `settings.json` berubah |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
@@ -952,7 +1043,7 @@ git push origin v0.1.2
 - [ ] `I` mengimpor curl yang didukung dan menolak yang tidak didukung dengan pesan jelas.
 - [ ] Setiap tab punya response/loading sendiri; hasil HTTP kembali ke tab asal (`tab_id`).
 - [ ] `Esc` saat loading meng-abort hanya tab aktif.
-- [ ] Timeout default 30 detik dapat dioverride `RP_TIMEOUT_SECS` (1–3600); response non-JSON/binary dan min-size tidak membuat panic.
+- [ ] Timeout default 30 detik dapat dioverride `RP_TIMEOUT_SECS` (1–3600); settings overlay menyimpan timeout/batas riwayat/highlight; response non-JSON/binary dan min-size tidak membuat panic.
 - [ ] Koleksi + group bertahan setelah restart; file korup dipulihkan dengan backup.
 - [ ] Tab, builder dirty, tab aktif, expanded group, filter group, dan query sidebar dipulihkan setelah restart.
 - [ ] `H` menampilkan riwayat request dengan status/durasi/URL; `/` memfilter riwayat; Enter membuka tab baru; `d` menghapus entry; `D` menghapus semua setelah konfirmasi; riwayat bertahan setelah restart.
@@ -966,6 +1057,10 @@ git push origin v0.1.2
 - [ ] `r` me-rename group beserta semua collection-nya atau collection terpilih; `c` menduplikasi collection dengan nama unik; `d` menghapus group kosong setelah konfirmasi.
 - [ ] `Ctrl+F` memformat JSON body valid dan menolak JSON invalid/kosong tanpa mengubah isi.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
+- [ ] `A` mengisi Basic/Bearer/API key ke header/parameter tanpa menyimpan auth terpisah.
+- [ ] `F6` + format `name=value`/`name=@path` mengirim multipart dan file; import `-F/-T` serta export `-F` bekerja.
+- [ ] `S` menyimpan timeout, batas riwayat, dan toggle highlight ke `settings.json`.
+- [ ] Response/body preview JSON menampilkan syntax highlighting saat diaktifkan.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
 - [ ] Tag `v0.1.2` menghasilkan release Linux x86_64 + ARM64 + macOS universal + `checksums.txt`.
 - [ ] `curl -fsSL .../install.sh | sh` memasang `rp` ke `~/.local/bin` setelah verifikasi checksum.
