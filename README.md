@@ -28,7 +28,7 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 - Riwayat 100 request terakhir dengan status, durasi, usia relatif, pencarian/filter, dan hapus entri.
 - Session restore: tab, builder dirty, tab aktif, expanded group, filter, dan query sidebar.
 - Copy URL/body/response via OSC52.
-- Navigasi keyboard penuh + mouse, termasuk drag tab dan baris sidebar untuk mengubah urutan.
+- Navigasi keyboard penuh + mouse, termasuk drag tab/baris sidebar dan drag collection ke group.
 - Penanda tab dirty dan konfirmasi tutup/keluar.
 
 ## Kebutuhan

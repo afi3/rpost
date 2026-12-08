@@ -1752,6 +1752,46 @@ mod tests {
     }
 
     #[test]
+    fn mouse_drag_collection_to_group_moves_it() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![
+                Collection {
+                    name: "Alpha".to_string(),
+                    group: "Demo".to_string(),
+                    method: Method::Get,
+                    url: "https://alpha.example".to_string(),
+                    params: Vec::new(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    updated_at: 0,
+                },
+                Collection {
+                    name: "Beta".to_string(),
+                    group: "Other".to_string(),
+                    method: Method::Get,
+                    url: "https://beta.example".to_string(),
+                    params: Vec::new(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    updated_at: 0,
+                },
+            ],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        let _ = render_text(&mut app, 120, 34);
+        let source = sidebar_rect(&app, 1);
+        let target = sidebar_rect(&app, 2);
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), source));
+        app.handle_mouse(mouse_event(MouseEventKind::Drag(MouseButton::Left), target));
+        app.handle_mouse(mouse_event(MouseEventKind::Up(MouseButton::Left), target));
+
+        assert_eq!(app.collections[0].group, "Other");
+        assert_eq!(app.pane().group, "Other");
+    }
+
+    #[test]
     fn mouse_drag_reorders_groups() {
         let mut app = App::new(
             PathBuf::from("/tmp/rpost-unused.json"),

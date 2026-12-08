@@ -528,6 +528,7 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 | Drag tab request | Geser urutan tab | — |
 | Drag group sidebar | Geser urutan group | — |
 | Drag collection sidebar | Geser urutan collection di group yang sama | — |
+| Drag collection ke group | Pindahkan collection ke group target | — |
 | Block Method | Fokus Method | — |
 | Block URL | Fokus + mulai edit URL | — |
 | Tab Params/Headers/Body | Pilih bagian + fokus konten | — |
@@ -537,7 +538,7 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 | Response | Fokus Response | Scroll 3 baris |
 
 - Klik/drag saat ada overlay (`Save`, `Import`, `Move`, `Confirm`, `History`, `Help`, rename) diabaikan.
-- Drag collection lintas group tidak memindahkan group; gunakan `g` untuk pindah group.
+- Drag collection ke group row memindahkan `collection.group` + `pane.group` tab terkait dan menyimpan; pilihan `g` tetap tersedia untuk keyboard.
 - Drag saat pencarian sidebar aktif ditolak dengan pesan filter.
 - Klik saat pane `Loading` tidak memulai edit; fokus/tab tetap bisa dipindah.
 - Klik pada area edit lain akan meng-commit edit yang sedang aktif lebih dulu.
@@ -884,7 +885,7 @@ checksums.txt
 | Sort collection | Gamma, alpha, Beta → `o` → alpha, Beta, Gamma; file berubah |
 | Close other tabs | Tiga tab → `X` → hanya tab aktif tersisa; session berisi satu tab |
 | Drag tab | Drag tab ketiga ke posisi pertama → urutan berubah |
-| Drag sidebar | Drag collection/group ke row lain → urutan berubah |
+| Drag sidebar | Drag collection/group ke row lain → urutan berubah; collection ke group → pindah group |
 | Format body | Body minified → `Ctrl+F` → pretty JSON dan status `Body JSON diformat`; JSON invalid tidak berubah |
 | Session restore | Edit dua tab → keluar → start lagi → tab, URL, dirty, dan tab aktif kembali |
 | History | Kirim request → `H` → status/durasi/usia/URL tampil → `/` filter → Enter → tab `History`; restart → entry tetap; `d` menghapus; `D` + `y` menghapus semua |
@@ -945,7 +946,7 @@ git push origin v0.1.1
 - [ ] Tab, builder dirty, tab aktif, expanded group, filter group, dan query sidebar dipulihkan setelah restart.
 - [ ] `H` menampilkan riwayat request dengan status/durasi/URL; `/` memfilter riwayat; Enter membuka tab baru; `d` menghapus entry; `D` menghapus semua setelah konfirmasi; riwayat bertahan setelah restart.
 - [ ] Terminal kembali normal setelah keluar normal maupun panic, termasuk mouse capture.
-- [ ] Klik URL/tab request/tab section/baris tabel/group sidebar, drag tab dan baris sidebar, serta wheel response bekerja.
+- [ ] Klik URL/tab request/tab section/baris tabel/group sidebar, drag tab/baris sidebar termasuk collection ke group, serta wheel response bekerja.
 - [ ] `E` menghasilkan perintah curl sesuai request dan menyalinnya ke clipboard via OSC52.
 - [ ] `y` menyalin URL/body/response/headers sesuai fokus.
 - [ ] `v` menampilkan response headers; `/` + `n/N` mencari body.

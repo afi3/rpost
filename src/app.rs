@@ -1249,6 +1249,12 @@ impl App {
                     self.drag_sidebar = Some(SidebarDrag::Collection(index));
                 }
             }
+            (SidebarDrag::Collection(source), SidebarRow::Group(target)) => {
+                self.move_collection_to_group(source, &target);
+                if let Some(SidebarRow::Collection(index)) = self.selected_sidebar_row() {
+                    self.drag_sidebar = Some(SidebarDrag::Collection(index));
+                }
+            }
             _ => {}
         }
     }
@@ -2923,6 +2929,32 @@ impl App {
         }
     }
 
+    fn move_collection_to_group(&mut self, index: usize, group: &str) {
+        if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
+            self.status = Some(StatusMessage::info(
+                "Hapus filter pencarian untuk memindahkan collection",
+            ));
+            return;
+        }
+        let Some(collection) = self.collections.get_mut(index) else {
+            return;
+        };
+        if collection.group == group {
+            return;
+        }
+        collection.group = group.to_string();
+        collection.updated_at = now_ms();
+        let name = collection.name.clone();
+        for pane in &mut self.tabs {
+            if pane.current_name.as_deref() == Some(name.as_str()) {
+                pane.group = group.to_string();
+            }
+        }
+        self.remember_group(group);
+        self.persist(Some(format!("Collection dipindah: {name} → {group}")));
+        self.select_collection_visible(index);
+    }
+
     fn sort_group_collections(&mut self, group: &str) {
         if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
             self.status = Some(StatusMessage::info(
@@ -4097,6 +4129,44 @@ mod tests {
             loaded.groups,
             vec!["Beta".to_string(), "Gamma".to_string(), "Alpha".to_string()]
         );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn move_collection_to_group_updates_open_tab_and_persists() {
+        let path = temp_path("move-collection-group");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        app.open_collection(0);
+        app.move_collection_to_group(0, "Other");
+
+        assert_eq!(app.collections[0].group, "Other");
+        assert_eq!(app.pane().group, "Other");
+        assert!(app.status.as_ref().unwrap().text.contains("Alpha → Other"));
+        let loaded = storage::load(&path);
+        assert_eq!(loaded.collections[0].group, "Other");
+        assert!(loaded.groups.contains(&"Other".to_string()));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn move_collection_to_group_rejects_active_search() {
+        let path = temp_path("move-collection-group-search");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo"), collection("Beta", "Other")],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        app.sidebar_query = "a".to_string();
+        app.move_collection_to_group(0, "Other");
+        assert_eq!(app.collections[0].group, "Demo");
+        assert!(app.status.as_ref().unwrap().text.contains("Hapus filter"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
