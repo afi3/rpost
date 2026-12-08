@@ -40,18 +40,18 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 
 ## Instal via curl
 
-Rilis `v0.1.1` menyediakan:
+Rilis `v0.1.2` menyediakan:
 
 | Platform | Asset |
 |---|---|
-| Linux x86_64 (glibc 2.35+) | `rpost-v0.1.1-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 (glibc 2.35+) | `rpost-v0.1.1-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS Intel + Apple Silicon | `rpost-v0.1.1-universal-apple-darwin.tar.gz` |
+| Linux x86_64 (glibc 2.35+) | `rpost-v0.1.2-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 (glibc 2.35+) | `rpost-v0.1.2-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS Intel + Apple Silicon | `rpost-v0.1.2-universal-apple-darwin.tar.gz` |
 
-Instal versi rilis `v0.1.1`:
+Instal versi rilis `v0.1.2`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/afi3/rpost/v0.1.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/afi3/rpost/v0.1.2/install.sh | sh
 ```
 
 Atau installer dari `main` yang mengambil rilis terbaru:
@@ -70,11 +70,11 @@ Installer:
 Override:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/afi3/rpost/v0.1.1/install.sh \
-  | RP_VERSION=0.1.1 RP_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/afi3/rpost/v0.1.2/install.sh \
+  | RP_VERSION=0.1.2 RP_INSTALL_DIR="$HOME/bin" sh
 ```
 
-Manual download: <https://github.com/afi3/rpost/releases/tag/v0.1.1>.
+Manual download: <https://github.com/afi3/rpost/releases/tag/v0.1.2>.
 
 ## Build dan jalankan
 
