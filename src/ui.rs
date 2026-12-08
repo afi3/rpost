@@ -1214,7 +1214,7 @@ fn hints(app: &App) -> String {
         PaneMode::Normal => {
             let base = match app.focus {
                 Focus::Sidebar => {
-                    "Enter buka · / cari · r rename · c salin · Shift+↑/↓ geser · g pindah · d hapus".to_string()
+                    "Enter buka · / cari · r rename · c salin · o urut · Shift+↑/↓ geser · g pindah · d hapus".to_string()
                 }
                 Focus::Method => "←/→ atau m ganti method · Tab fokus".to_string(),
                 Focus::Url => "i edit · m method · y copy · E export · Ctrl+S kirim".to_string(),

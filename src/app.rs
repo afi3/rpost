@@ -1487,6 +1487,16 @@ impl App {
                         self.duplicate_collection(index);
                     }
                 }
+                KeyCode::Char('o') => match self.selected_sidebar_row() {
+                    Some(SidebarRow::Group(group)) => self.sort_group_collections(&group),
+                    Some(SidebarRow::Collection(index)) => {
+                        if let Some(collection) = self.collections.get(index) {
+                            let group = collection.group.clone();
+                            self.sort_group_collections(&group);
+                        }
+                    }
+                    None => {}
+                },
                 KeyCode::Char('g') => self.open_move_dialog(),
                 KeyCode::Char('/') => self.open_sidebar_search(),
                 KeyCode::Char('[') => self.cycle_group_filter(-1),
@@ -2782,6 +2792,58 @@ impl App {
         }
     }
 
+    fn sort_group_collections(&mut self, group: &str) {
+        if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
+            self.status = Some(StatusMessage::info(
+                "Hapus filter pencarian untuk mengurutkan collection",
+            ));
+            return;
+        }
+        let indices: Vec<usize> = self
+            .collections
+            .iter()
+            .enumerate()
+            .filter(|(_, collection)| collection.group == group)
+            .map(|(index, _)| index)
+            .collect();
+        if indices.len() < 2 {
+            self.status = Some(StatusMessage::info("Tidak ada yang perlu diurutkan"));
+            return;
+        }
+        let selected_name = match self.selected_sidebar_row() {
+            Some(SidebarRow::Collection(index)) => self
+                .collections
+                .get(index)
+                .map(|collection| collection.name.clone()),
+            _ => None,
+        };
+        let mut items: Vec<Collection> = indices
+            .iter()
+            .filter_map(|&index| self.collections.get(index).cloned())
+            .collect();
+        items.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        for (slot, item) in indices.into_iter().zip(items) {
+            self.collections[slot] = item;
+        }
+        self.persist(Some(format!("Collection di group '{group}' diurutkan")));
+        if let Some(name) = selected_name {
+            if let Some(index) = self
+                .collections
+                .iter()
+                .position(|collection| collection.name == name)
+            {
+                self.select_collection_visible(index);
+            }
+        } else {
+            self.select_group_row(group);
+        }
+    }
+
     fn move_sidebar_row(&mut self, delta: isize) {
         match self.selected_sidebar_row() {
             Some(SidebarRow::Group(group)) => self.move_group(&group, delta),
@@ -3217,6 +3279,7 @@ SIDEBAR
   Esc              Hapus filter pencarian
   r                Rename collection/group
   c                Salin collection
+  o                Urutkan collection dalam group
   g                Pindah collection ke group
   d                Hapus collection/group kosong
   [ / ]            Filter group
@@ -3824,6 +3887,63 @@ mod tests {
         assert!(app.confirm.is_none());
         assert_eq!(app.tabs.len(), 1);
         assert_eq!(app.status.as_ref().unwrap().text, "Tidak ada tab lain");
+    }
+
+    #[test]
+    fn sort_group_collections_is_case_insensitive_and_keeps_selection() {
+        let path = temp_path("sort-group");
+        let mut app = App::new(
+            path.clone(),
+            vec![
+                collection("Gamma", "Demo"),
+                collection("alpha", "Demo"),
+                collection("Beta", "Demo"),
+                collection("Other", "Other"),
+            ],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        select_collection_row(&mut app, 2);
+        app.sort_group_collections("Demo");
+
+        assert_eq!(
+            app.collections
+                .iter()
+                .map(|collection| collection.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "Beta", "Gamma", "Other"]
+        );
+        assert_eq!(app.selected_sidebar_row(), Some(SidebarRow::Collection(1)));
+
+        let loaded = storage::load(&path);
+        assert_eq!(
+            loaded
+                .collections
+                .iter()
+                .map(|collection| collection.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "Beta", "Gamma", "Other"]
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn sort_group_collections_rejects_active_search() {
+        let path = temp_path("sort-group-search");
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Gamma", "Demo"), collection("Alpha", "Demo")],
+            vec!["Demo".to_string()],
+            None,
+        );
+        app.sidebar_query = "a".to_string();
+        app.sort_group_collections("Demo");
+
+        assert_eq!(app.collections[0].name, "Gamma");
+        assert!(app.status.as_ref().unwrap().text.contains("Hapus filter"));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

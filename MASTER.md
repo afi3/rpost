@@ -18,7 +18,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
 - Request builder: URL, query params, headers, raw JSON body; urutan baris params/headers bisa digeser; format JSON body dengan `Ctrl+F`.
 - Response viewer: status, waktu, ukuran, body JSON/teks/binary, header response, dan pencarian body.
-- Koleksi: simpan, muat, timpa, hapus, rename, duplikasi, geser urutan, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
+- Koleksi: simpan, muat, timpa, hapus, rename, duplikasi, geser urutan, urutkan alfabetis, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
 - Group kosong tetap ditampilkan dan disimpan; urutan group dapat diubah.
 - Import perintah `curl` satu baris ke tab baru.
 - Navigasi keyboard penuh, ditambah klik, scroll, dan drag tab dengan mouse.
@@ -439,6 +439,7 @@ Warna:
 | Sidebar | `d` | Collection: konfirmasi hapus. Group kosong: konfirmasi hapus group. Group berisi: error |
 | Sidebar | `r` | Rename group atau collection terpilih |
 | Sidebar | `c` | Duplikasi collection terpilih |
+| Sidebar | `o` | Urutkan collection dalam group terpilih secara alfabetis |
 | Sidebar | `Shift+Up` / `Shift+Down` | Geser urutan collection di dalam group atau urutan group |
 | Sidebar | `g` | Dialog pindah group (hanya pada collection) |
 | Sidebar | `[` / `]` | Siklus filter group, termasuk group kosong |
@@ -635,6 +636,15 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Urutan group disimpan di array `groups` dan dipertahankan saat load/save; rename group mempertahankan posisinya.
 - Selection mengikuti item yang digeser.
 
+### 7.19 Urutkan collection
+
+- `o` pada collection row mengurutkan semua collection di group itu; `o` pada group row mengurutkan group tersebut.
+- Urutan case-insensitive; jika sama, nama asli menjadi tie-breaker.
+- Tidak tersedia saat pencarian sidebar aktif.
+- Hanya mengubah urutan array `collections`; field lain dan `updated_at` tidak berubah.
+- Selection tetap pada collection yang sama; jika dipanggil dari group row, selection tetap di group.
+- Status sukses: `Collection di group '<nama>' diurutkan`.
+
 ---
 
 ## 8. Storage
@@ -820,7 +830,7 @@ cargo test
 |---|---|
 | `storage` | Round-trip + group; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session round-trip, missing, dan korup → backup; history round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing `RP_TIMEOUT_SECS` |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, kutip/escape, line continuation, body JSON multi-baris, `@file`/multipart ditolak. Export: params, header dedup, default Content-Type, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab; wheel response; help overlay; history overlay; clear-history confirm; rename collection |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
@@ -867,6 +877,7 @@ checksums.txt
 | Reorder baris | Params `page,limit` → `Shift+Down` → `limit,page`; tab dirty |
 | Reorder collection | Beta → `Shift+Up` → Beta sebelum Alpha; file berubah |
 | Reorder group | `Shift+Down` pada Demo → Other sebelum Demo; file berubah |
+| Sort collection | Gamma, alpha, Beta → `o` → alpha, Beta, Gamma; file berubah |
 | Close other tabs | Tiga tab → `X` → hanya tab aktif tersisa; session berisi satu tab |
 | Drag tab | Drag tab ketiga ke posisi pertama → urutan berubah |
 | Format body | Body minified → `Ctrl+F` → pretty JSON dan status `Body JSON diformat`; JSON invalid tidak berubah |
@@ -918,7 +929,7 @@ git push origin v0.1.1
 - [ ] `g` di Sidebar memindahkan koleksi ke group yang dipilih atau group baru tanpa membuka tab.
 - [ ] `s` menyimpan `Name` + `Group`; group default `General`.
 - [ ] `n`, `x`, `Ctrl+Left/Right` mengelola beberapa tab request; `Ctrl+Shift+Left/Right` menggeser urutan tab dan urutan itu bertahan setelah restart; `X` menutup semua tab lain dengan konfirmasi jika dirty.
-- [ ] `Shift+Up/Down` menggeser baris params/headers dan mengubah urutan yang dikirim; pada sidebar menggeser collection di dalam group dan urutan group.
+- [ ] `Shift+Up/Down` menggeser baris params/headers dan mengubah urutan yang dikirim; pada sidebar menggeser collection di dalam group dan urutan group; `o` mengurutkan collection dalam group.
 - [ ] Membuka koleksi yang sudah terbuka me-reuse tab; koleksi lain membuka tab baru.
 - [ ] Method `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`/`OPTIONS` dan URL punya block berlabel sendiri; placeholder URL tampil.
 - [ ] `I` mengimpor curl yang didukung dan menolak yang tidak didukung dengan pesan jelas.
