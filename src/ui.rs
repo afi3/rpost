@@ -84,6 +84,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.save_response_dialog.is_some() {
         draw_save_response_popup(frame, app, area);
     }
+    if app.postman_dialog.is_some() {
+        draw_postman_popup(frame, app, area);
+    }
     if app.export_dialog.is_some() {
         draw_export_popup(frame, app, area);
     }
@@ -1201,6 +1204,25 @@ fn draw_save_response_popup(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+fn draw_postman_popup(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(dialog) = &app.postman_dialog else {
+        return;
+    };
+    let width = (area.width * 4 / 5).clamp(36, 84).min(area.width);
+    let rect = centered_rect(width, 4, area);
+    frame.render_widget(Clear, rect);
+
+    let block = Block::bordered().title("Import Postman");
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(inner);
+    draw_input_line(frame, rows[0], &dialog.path, "Path JSON: ", true);
+    frame.render_widget(
+        Paragraph::new("Enter import · Esc batal").style(Style::default().fg(Color::DarkGray)),
+        rows[1],
+    );
+}
+
 fn draw_export_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     let width = (area.width * 9 / 10).clamp(40, 110).min(area.width);
     let height = 18.min(area.height);
@@ -1462,6 +1484,9 @@ fn hints(app: &App) -> String {
     }
     if app.save_response_dialog.is_some() {
         return "Enter simpan · Esc batal".to_string();
+    }
+    if app.postman_dialog.is_some() {
+        return "Enter import · Esc batal".to_string();
     }
     if app.import_dialog.is_some() {
         return "Ctrl+S/F5 import · Enter baris baru · Esc batal".to_string();
@@ -2230,6 +2255,21 @@ mod tests {
 
         let text = render_text(&mut app, 120, 34);
         assert!(text.contains("Body · Multipart"));
+    }
+
+    #[test]
+    fn renders_postman_import_dialog() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        app.open_postman();
+
+        let text = render_text(&mut app, 120, 34);
+        assert!(text.contains("Import Postman"));
+        assert!(text.contains("Path JSON:"));
     }
 
     #[test]

@@ -21,6 +21,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Koleksi: simpan, muat, timpa, hapus, rename, duplikasi, geser urutan, urutkan alfabetis, pilih group, pindah group langsung dari sidebar, serta rename/hapus group.
 - Group kosong tetap ditampilkan dan disimpan; urutan group dapat diubah dan diurutkan alfabetis.
 - Auth UI Basic/Bearer/API key (menulis header/parameter request).
+- Import Postman Collection v2.1 (JSON) ke collection + group.
 - Import perintah `curl` satu baris ke tab baru, termasuk `-F`/`-T`.
 - Navigasi keyboard penuh, ditambah klik, scroll, drag tab, dan drag baris sidebar dengan mouse.
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
@@ -35,7 +36,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 
 - OAuth2, cookie jar, dan penyimpanan auth terpisah dari header/parameter.
 - Proxy, environment variables, variable interpolation.
-- Import/export Postman/OpenAPI, folder bertingkat.
+- Export Postman/OpenAPI dan folder bertingkat sebagai UI tersendiri.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
 - Plugin system dan pengaturan UI lanjutan selain settings overlay.
 
@@ -437,6 +438,7 @@ Warna:
 | `A` | Buka dialog Auth |
 | `S` | Buka dialog Settings |
 | `W` | Simpan raw response body ke file |
+| `P` | Import Postman Collection |
 | `F6` | Toggle body Raw/Multipart |
 | `/` (riwayat) | Cari URL/method/status/error |
 | `y` | Copy URL/body/response sesuai fokus (OSC52) |
@@ -737,6 +739,19 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Error tulis file → banner error; dialog tetap terbuka.
 - Tidak ada response atau response error → status info, dialog tidak dibuka.
 
+### 7.26 Import Postman
+
+- `P` membuka dialog path JSON Postman Collection v2.1.
+- Folder Postman menjadi group; folder bertingkat menjadi group path `Parent / Child`.
+- Request top-level memakai group `General`.
+- Method, URL/query, headers, body raw/formdata/urlencoded, dan auth Basic/Bearer/API key dipetakan.
+- Formdata menjadi mode Multipart (`key=value`, `key=@src`); urlencoded menjadi raw `key=value&...`.
+- Nama collection yang bentrok diberi suffix ` (import)` / ` (import N)`; nama dibatasi 80 karakter.
+- Request tanpa URL atau dengan method tidak dikenal dilewati dan dihitung di status.
+- File invalid/non-Postman → banner error; data lama tidak berubah.
+- Import langsung disimpan atomik; group kosong dari folder tetap ditambahkan.
+- Export Postman/OpenAPI tetap non-goal.
+
 ---
 
 ## 8. Storage
@@ -943,7 +958,7 @@ cargo test
 |---|---|
 | `storage` | Round-trip + group + body_mode; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session/history/settings round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing timeout; multipart text/file; error format/file |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; auth Basic/Bearer/API key; body mode toggle; settings save/trim; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; auth Basic/Bearer/API key; body mode toggle; settings save/trim; import Postman; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, `-F`, `-T`, kutip/escape, line continuation, body JSON multi-baris, `@file` data ditolak. Export: params, header dedup, default Content-Type, `-F`, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab/sidebar; wheel response; help/history/auth/settings/save-response overlay; clear-history confirm; rename collection; JSON highlight spans |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
@@ -1002,6 +1017,7 @@ checksums.txt
 | Multipart | `F6` → body `name=Ada` + `file=@path` → kirim → server menerima multipart + file |
 | Settings | `S` → timeout/history/highlight → Enter → `settings.json` berubah |
 | Save response | Kirim request → `W` → path → file binary/JSON identik dengan body |
+| Postman import | `P` → file JSON → collection/group/request bertambah; nama bentrok diberi suffix |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
@@ -1073,6 +1089,7 @@ git push origin v0.1.3
 - [ ] `S` menyimpan timeout, batas riwayat, dan toggle highlight ke `settings.json`.
 - [ ] Response/body preview JSON menampilkan syntax highlighting saat diaktifkan.
 - [ ] `W` menyimpan raw response body (termasuk binary/truncated) ke path yang dipilih.
+- [ ] `P` mengimpor Postman Collection v2.1: folder→group, request/header/body/auth, dan collision name.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
 - [ ] Tag `v0.1.3` menghasilkan release Linux x86_64 + ARM64 + macOS universal + `checksums.txt`.
 - [ ] `curl -fsSL .../install.sh | sh` memasang `rp` ke `~/.local/bin` setelah verifikasi checksum.

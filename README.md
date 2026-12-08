@@ -33,6 +33,7 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 - Session restore: tab, builder dirty, tab aktif, expanded group, filter, dan query sidebar.
 - Copy URL/body/response via OSC52.
 - Simpan raw response body ke file (`W`).
+- Import Postman Collection v2.1 (`P`).
 - Navigasi keyboard penuh + mouse, termasuk drag tab/baris sidebar dan drag collection ke group.
 - Penanda tab dirty dan konfirmasi tutup/keluar.
 
@@ -166,6 +167,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `A` | Auth Basic/Bearer/API key |
 | `S` | Settings |
 | `W` | Simpan response body ke file |
+| `P` | Import Postman Collection |
 | `F6` | Toggle body Raw/Multipart |
 | `y` | Copy sesuai fokus |
 | `?` | Bantuan |
@@ -300,6 +302,19 @@ Tekan `E` untuk preview `curl` dari request aktif. `Enter`, `c`, atau `y` menyal
 
 Body hanya diekspor untuk `POST`/`PUT`/`PATCH`; header `Content-Type: application/json` ditambahkan bila belum ada. Multipart diekspor sebagai `-F` per part.
 
+## Import Postman
+
+Tekan `P`, isi path file JSON Postman Collection v2.1, lalu `Enter`.
+
+- Folder menjadi group; nested folder menjadi `Parent / Child`.
+- Request top-level masuk `General`.
+- Method, URL/query, headers, body raw/formdata/urlencoded, dan auth Basic/Bearer/API key dipetakan.
+- Formdata menjadi body Multipart.
+- Nama bentrok diberi suffix ` (import)`.
+- Request tanpa URL/method tidak dikenal dilewati.
+
+Export Postman/OpenAPI belum didukung.
+
 ## Simpan response
 
 Tekan `W` saat tab punya response. Isi path, lalu `Enter`.
@@ -352,7 +367,7 @@ Bukan tujuan proyek ini:
 
 - OAuth2, cookie jar, dan penyimpanan auth terpisah dari header/param.
 - Proxy, environment variables, interpolasi variabel.
-- Import/export Postman/OpenAPI, folder bertingkat.
+- Export Postman/OpenAPI dan folder bertingkat sebagai UI tersendiri.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
 - Plugin system dan halaman settings lanjutan selain overlay `S`.
 

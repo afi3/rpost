@@ -190,6 +190,10 @@ pub struct SaveResponseDialog {
     pub path: Input,
 }
 
+pub struct PostmanDialog {
+    pub path: Input,
+}
+
 pub struct ExportDialog {
     pub command: String,
     pub scroll: u16,
@@ -715,6 +719,7 @@ pub struct App {
     pub auth_dialog: Option<AuthDialog>,
     pub settings_dialog: Option<SettingsDialog>,
     pub save_response_dialog: Option<SaveResponseDialog>,
+    pub postman_dialog: Option<PostmanDialog>,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
@@ -768,6 +773,7 @@ impl App {
             auth_dialog: None,
             settings_dialog: None,
             save_response_dialog: None,
+            postman_dialog: None,
             store_path,
             pending_save: None,
             next_tab_id: 1,
@@ -1215,6 +1221,10 @@ impl App {
                 }
                 if self.save_response_dialog.is_some() {
                     self.handle_save_response_dialog(event, key);
+                    return;
+                }
+                if self.postman_dialog.is_some() {
+                    self.handle_postman_dialog(event, key);
                     return;
                 }
                 if self.sidebar_input.is_some() {
@@ -1681,6 +1691,7 @@ impl App {
             KeyCode::Char('A') if !ctrl => self.open_auth(),
             KeyCode::Char('S') if !ctrl => self.open_settings(),
             KeyCode::Char('W') if !ctrl => self.open_save_response(),
+            KeyCode::Char('P') if !ctrl => self.open_postman(),
             KeyCode::Char('y') if !ctrl => self.copy_current(),
             KeyCode::Char('?') if !ctrl => {
                 self.help_open = true;
@@ -1992,6 +2003,104 @@ impl App {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.apply_confirm(kind),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.cancel_confirm(kind),
             _ => {}
+        }
+    }
+
+    pub fn open_postman(&mut self) {
+        self.postman_dialog = Some(PostmanDialog {
+            path: Input::default(),
+        });
+    }
+
+    fn handle_postman_dialog(&mut self, event: &Event, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.postman_dialog = None,
+            KeyCode::Enter => self.import_postman(),
+            _ => {
+                if let Some(dialog) = &mut self.postman_dialog {
+                    dialog.path.handle_event(event);
+                }
+            }
+        }
+    }
+
+    fn import_postman(&mut self) {
+        let Some(dialog) = self.postman_dialog.as_ref() else {
+            return;
+        };
+        let path = dialog.path.value().trim().to_string();
+        if path.is_empty() {
+            self.status = Some(StatusMessage::error("Path tidak boleh kosong"));
+            return;
+        }
+        let imported = match crate::postman::import_file(PathBuf::from(&path).as_path()) {
+            Ok(imported) => imported,
+            Err(err) => {
+                self.status = Some(StatusMessage::error(format!(
+                    "Gagal import Postman: {err:#}"
+                )));
+                return;
+            }
+        };
+        let count = imported.collections.len();
+        let skipped = imported.skipped;
+        let first_index = self.collections.len();
+        for mut collection in imported.collections {
+            collection.name = self.unique_import_name(&collection.name);
+            self.collections.push(collection);
+        }
+        for group in imported.groups {
+            self.remember_group(&group);
+        }
+        self.postman_dialog = None;
+        self.persist(Some(format!(
+            "Postman: {count} request diimpor{}",
+            if skipped > 0 {
+                format!(", {skipped} dilewati")
+            } else {
+                String::new()
+            }
+        )));
+        if count > 0 {
+            self.select_collection_visible(first_index);
+        }
+    }
+
+    fn unique_import_name(&self, name: &str) -> String {
+        let base = name.trim();
+        let base = if base.is_empty() {
+            "Imported request"
+        } else {
+            base
+        };
+        let truncate =
+            |value: &str| -> String { value.chars().take(MAX_SAVE_NAME).collect::<String>() };
+        let candidate = truncate(base);
+        if !self
+            .collections
+            .iter()
+            .any(|collection| collection.name == candidate)
+        {
+            return candidate;
+        }
+        let mut counter = 1;
+        loop {
+            let suffix = if counter == 1 {
+                " (import)".to_string()
+            } else {
+                format!(" (import {counter})")
+            };
+            let available = MAX_SAVE_NAME.saturating_sub(suffix.chars().count());
+            let stem: String = base.chars().take(available).collect();
+            let candidate = format!("{}{}", stem.trim_end(), suffix);
+            if !self
+                .collections
+                .iter()
+                .any(|collection| collection.name == candidate)
+            {
+                return candidate;
+            }
+            counter += 1;
         }
     }
 
@@ -4050,6 +4159,7 @@ GLOBAL
   A                Auth Basic/Bearer/API key
   S                Settings (timeout, history, highlight)
   W                Simpan response body ke file
+  P                Import Postman Collection
   y                Copy URL/body/response sesuai fokus
 
 SIDEBAR
@@ -4617,6 +4727,41 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn postman_import_adds_collections_and_groups_with_unique_names() {
+        let path = temp_path("postman-import");
+        let json_path = path.parent().unwrap().join("collection.json");
+        std::fs::write(
+            &json_path,
+            r#"{"item":[{"name":"Folder","item":[{"name":"Alpha","request":{"method":"GET","url":"https://import.example/a"}}]},{"name":"Alpha","request":{"method":"GET","url":"https://import.example/b"}}]}"#,
+        )
+        .unwrap();
+        let mut app = App::new(
+            path.clone(),
+            vec![collection("Alpha", "Demo")],
+            vec!["Demo".to_string()],
+            None,
+        );
+        app.open_postman();
+        app.postman_dialog.as_mut().unwrap().path =
+            Input::new(json_path.to_string_lossy().to_string());
+        app.import_postman();
+
+        assert_eq!(app.collections.len(), 3);
+        assert_eq!(app.collections[0].name, "Alpha");
+        assert_eq!(app.collections[1].name, "Alpha (import)");
+        assert_eq!(app.collections[1].group, "Folder");
+        assert_eq!(app.collections[2].name, "Alpha (import 2)");
+        assert!(app.all_groups().contains(&"Folder".to_string()));
+        assert!(app.postman_dialog.is_none());
+        assert!(app.status.as_ref().unwrap().text.contains("2 request"));
+
+        let loaded = storage::load(&path);
+        assert_eq!(loaded.collections.len(), 3);
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

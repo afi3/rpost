@@ -2,6 +2,7 @@ mod app;
 mod curl;
 mod http;
 mod model;
+mod postman;
 mod storage;
 mod ui;
 
