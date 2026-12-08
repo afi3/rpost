@@ -28,13 +28,12 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Distribusi rilis `v0.1.3` dengan installer `curl` untuk Linux x86_64/ARM64 dan macOS universal.
 - Session restore: tab, builder yang belum disimpan, tab aktif, expanded group, filter group, dan query sidebar dipulihkan saat start.
 - Riwayat request: 100 entri terakhir, overlay `H`, buka entri ke tab baru, dan hapus entri.
-- Copy URL/body/response via OSC52 dan overlay bantuan `?`.
+- Copy URL/body/response via OSC52, simpan raw response body ke file, dan overlay bantuan `?`.
 - Settings overlay `S`: timeout, batas riwayat, dan toggle JSON highlighting; disimpan di `settings.json`.
 
 ### 1.2 Non-goals (jangan diimplementasikan)
 
 - OAuth2, cookie jar, dan penyimpanan auth terpisah dari header/parameter.
-- Download/simpan response ke file.
 - Proxy, environment variables, variable interpolation.
 - Import/export Postman/OpenAPI, folder bertingkat.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.
@@ -49,7 +48,7 @@ Versi di bawah adalah versi crates.io per 2026-12-06 dan sudah dicek saling komp
 ```toml
 [package]
 name = "rpost"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 rust-version = "1.88"
 
@@ -437,6 +436,7 @@ Warna:
 | `H` | Buka/tutup riwayat request |
 | `A` | Buka dialog Auth |
 | `S` | Buka dialog Settings |
+| `W` | Simpan raw response body ke file |
 | `F6` | Toggle body Raw/Multipart |
 | `/` (riwayat) | Cari URL/method/status/error |
 | `y` | Copy URL/body/response sesuai fokus (OSC52) |
@@ -727,6 +727,16 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 - Mode edit body tetap plain text; highlighting hanya pada preview/response.
 - Pencarian response memakai highlight pencarian dan menonaktifkan syntax highlight sementara.
 
+### 7.25 Simpan response
+
+- `W` membuka dialog path jika tab punya response tanpa error.
+- Path awal: `rpost-response-<epoch_ms>.json|txt|bin` sesuai tipe response.
+- `Enter` menulis isi body mentah (`raw_body`) ke path; `Esc` batal.
+- Response truncated tetap disimpan dan status menandai `(dipotong)`.
+- Binary disimpan apa adanya.
+- Error tulis file → banner error; dialog tetap terbuka.
+- Tidak ada response atau response error → status info, dialog tidak dibuka.
+
 ---
 
 ## 8. Storage
@@ -935,7 +945,7 @@ cargo test
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing timeout; multipart text/file; error format/file |
 | `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; auth Basic/Bearer/API key; body mode toggle; settings save/trim; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, `-F`, `-T`, kutip/escape, line continuation, body JSON multi-baris, `@file` data ditolak. Export: params, header dedup, default Content-Type, `-F`, `--data-raw`, shell quoting |
-| `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab/sidebar; wheel response; help/history/auth/settings overlay; clear-history confirm; rename collection; JSON highlight spans |
+| `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab/sidebar; wheel response; help/history/auth/settings/save-response overlay; clear-history confirm; rename collection; JSON highlight spans |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
 
 ### 10.3 Instalasi
@@ -991,6 +1001,7 @@ checksums.txt
 | Auth | `A` → Bearer/token → Enter → header Authorization; API key header/query tersimpan |
 | Multipart | `F6` → body `name=Ada` + `file=@path` → kirim → server menerima multipart + file |
 | Settings | `S` → timeout/history/highlight → Enter → `settings.json` berubah |
+| Save response | Kirim request → `W` → path → file binary/JSON identik dengan body |
 | HEAD/OPTIONS | Siklus method ke HEAD/OPTIONS → kirim → status benar dan method tercatat di history |
 | Help | `?` → overlay `Help · Keybindings`; `Esc` menutup |
 | Mouse | Klik URL → ketik → Enter; klik tab section; klik group → collapse; wheel response |
@@ -1061,6 +1072,7 @@ git push origin v0.1.3
 - [ ] `F6` + format `name=value`/`name=@path` mengirim multipart dan file; import `-F/-T` serta export `-F` bekerja.
 - [ ] `S` menyimpan timeout, batas riwayat, dan toggle highlight ke `settings.json`.
 - [ ] Response/body preview JSON menampilkan syntax highlighting saat diaktifkan.
+- [ ] `W` menyimpan raw response body (termasuk binary/truncated) ke path yang dipilih.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
 - [ ] Tag `v0.1.3` menghasilkan release Linux x86_64 + ARM64 + macOS universal + `checksums.txt`.
 - [ ] `curl -fsSL .../install.sh | sh` memasang `rp` ke `~/.local/bin` setelah verifikasi checksum.

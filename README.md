@@ -32,6 +32,7 @@ API client berbasis terminal (TUI) untuk macOS/Linux, ditulis dengan Rust + rata
 - Riwayat 100 request terakhir dengan status, durasi, usia relatif, pencarian/filter, dan hapus entri.
 - Session restore: tab, builder dirty, tab aktif, expanded group, filter, dan query sidebar.
 - Copy URL/body/response via OSC52.
+- Simpan raw response body ke file (`W`).
 - Navigasi keyboard penuh + mouse, termasuk drag tab/baris sidebar dan drag collection ke group.
 - Penanda tab dirty dan konfirmasi tutup/keluar.
 
@@ -164,6 +165,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | `H` | Riwayat request |
 | `A` | Auth Basic/Bearer/API key |
 | `S` | Settings |
+| `W` | Simpan response body ke file |
 | `F6` | Toggle body Raw/Multipart |
 | `y` | Copy sesuai fokus |
 | `?` | Bantuan |
@@ -298,6 +300,15 @@ Tekan `E` untuk preview `curl` dari request aktif. `Enter`, `c`, atau `y` menyal
 
 Body hanya diekspor untuk `POST`/`PUT`/`PATCH`; header `Content-Type: application/json` ditambahkan bila belum ada. Multipart diekspor sebagai `-F` per part.
 
+## Simpan response
+
+Tekan `W` saat tab punya response. Isi path, lalu `Enter`.
+
+- JSON → default `.json`; teks → `.txt`; binary → `.bin`.
+- Yang ditulis adalah body mentah, bukan tampilan pretty-print.
+- Response truncated disimpan sebesar data yang diterima dan ditandai `(dipotong)`.
+- `Esc` membatalkan.
+
 ## Session dan riwayat
 
 - Session disimpan saat keluar normal atau `Ctrl+C`.
@@ -340,7 +351,6 @@ Spesifikasi lengkap ada di [`MASTER.md`](MASTER.md).
 Bukan tujuan proyek ini:
 
 - OAuth2, cookie jar, dan penyimpanan auth terpisah dari header/param.
-- Download/simpan response ke file.
 - Proxy, environment variables, interpolasi variabel.
 - Import/export Postman/OpenAPI, folder bertingkat.
 - GraphQL, WebSocket, SSE, HTTP/3, custom CA, toggle verifikasi TLS.

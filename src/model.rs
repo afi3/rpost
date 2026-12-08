@@ -341,6 +341,7 @@ pub struct ResponseData {
     pub size_bytes: usize,
     pub truncated: bool,
     pub rendered: String,
+    pub raw_body: Vec<u8>,
     pub is_json: bool,
     pub is_binary: bool,
     pub headers: Vec<(String, String)>,

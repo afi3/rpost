@@ -186,6 +186,10 @@ pub struct SettingsDialog {
     pub field: SettingsField,
 }
 
+pub struct SaveResponseDialog {
+    pub path: Input,
+}
+
 pub struct ExportDialog {
     pub command: String,
     pub scroll: u16,
@@ -710,6 +714,7 @@ pub struct App {
     pub rename_collection: Option<RenameCollectionDialog>,
     pub auth_dialog: Option<AuthDialog>,
     pub settings_dialog: Option<SettingsDialog>,
+    pub save_response_dialog: Option<SaveResponseDialog>,
     store_path: PathBuf,
     pending_save: Option<Collection>,
     next_tab_id: u64,
@@ -762,6 +767,7 @@ impl App {
             rename_collection: None,
             auth_dialog: None,
             settings_dialog: None,
+            save_response_dialog: None,
             store_path,
             pending_save: None,
             next_tab_id: 1,
@@ -1205,6 +1211,10 @@ impl App {
                 }
                 if self.settings_dialog.is_some() {
                     self.handle_settings_dialog(event, key);
+                    return;
+                }
+                if self.save_response_dialog.is_some() {
+                    self.handle_save_response_dialog(event, key);
                     return;
                 }
                 if self.sidebar_input.is_some() {
@@ -1670,6 +1680,7 @@ impl App {
             KeyCode::Char('H') if !ctrl => self.open_history(),
             KeyCode::Char('A') if !ctrl => self.open_auth(),
             KeyCode::Char('S') if !ctrl => self.open_settings(),
+            KeyCode::Char('W') if !ctrl => self.open_save_response(),
             KeyCode::Char('y') if !ctrl => self.copy_current(),
             KeyCode::Char('?') if !ctrl => {
                 self.help_open = true;
@@ -1981,6 +1992,70 @@ impl App {
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.apply_confirm(kind),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.cancel_confirm(kind),
             _ => {}
+        }
+    }
+
+    pub fn open_save_response(&mut self) {
+        let Some(response) = &self.pane().response else {
+            self.status = Some(StatusMessage::info("Tidak ada response"));
+            return;
+        };
+        if response.error.is_some() {
+            self.status = Some(StatusMessage::info("Response error tidak bisa disimpan"));
+            return;
+        }
+        let extension = if response.is_json {
+            "json"
+        } else if response.is_binary {
+            "bin"
+        } else {
+            "txt"
+        };
+        self.save_response_dialog = Some(SaveResponseDialog {
+            path: Input::new(format!("rpost-response-{}.{extension}", now_ms())),
+        });
+    }
+
+    fn handle_save_response_dialog(&mut self, event: &Event, key: &KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.save_response_dialog = None,
+            KeyCode::Enter => self.save_response(),
+            _ => {
+                if let Some(dialog) = &mut self.save_response_dialog {
+                    dialog.path.handle_event(event);
+                }
+            }
+        }
+    }
+
+    fn save_response(&mut self) {
+        let Some(dialog) = self.save_response_dialog.as_ref() else {
+            return;
+        };
+        let path = dialog.path.value().trim().to_string();
+        if path.is_empty() {
+            self.status = Some(StatusMessage::error("Path tidak boleh kosong"));
+            return;
+        }
+        let Some(response) = &self.pane().response else {
+            self.save_response_dialog = None;
+            return;
+        };
+        match std::fs::write(&path, &response.raw_body) {
+            Ok(()) => {
+                let truncated = response.truncated;
+                self.save_response_dialog = None;
+                self.status = Some(if truncated {
+                    StatusMessage::info(format!("Response disimpan (dipotong): {path}"))
+                } else {
+                    StatusMessage::success(format!("Response disimpan: {path}"))
+                });
+            }
+            Err(err) => {
+                self.status = Some(StatusMessage::error(format!(
+                    "Gagal menyimpan response: {err}"
+                )));
+            }
         }
     }
 
@@ -3974,6 +4049,7 @@ GLOBAL
   H                Riwayat request
   A                Auth Basic/Bearer/API key
   S                Settings (timeout, history, highlight)
+  W                Simpan response body ke file
   y                Copy URL/body/response sesuai fokus
 
 SIDEBAR
@@ -4541,6 +4617,59 @@ mod tests {
         app.sidebar_query = "beta".to_string();
         assert_eq!(app.sidebar_group_count("Demo"), 0);
         assert_eq!(app.sidebar_group_count("Other"), 1);
+    }
+
+    #[test]
+    fn save_response_writes_raw_body() {
+        let mut app = app();
+        app.pane_mut().response = Some(ResponseData {
+            status: Some(200),
+            raw_body: vec![0x00, 0xff, b'A'],
+            is_binary: true,
+            ..ResponseData::default()
+        });
+        app.open_save_response();
+        let path = std::env::temp_dir().join(format!(
+            "rpost-response-{}-{}.bin",
+            std::process::id(),
+            now_ms()
+        ));
+        app.save_response_dialog.as_mut().unwrap().path =
+            Input::new(path.to_string_lossy().to_string());
+        app.save_response();
+
+        assert_eq!(std::fs::read(&path).unwrap(), vec![0x00, 0xff, b'A']);
+        assert!(app.save_response_dialog.is_none());
+        assert!(app.status.as_ref().unwrap().text.contains("disimpan"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn save_response_rejects_missing_or_error_response() {
+        let mut app = app();
+        app.open_save_response();
+        assert!(app.save_response_dialog.is_none());
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("Tidak ada response")
+        );
+
+        app.pane_mut().response = Some(ResponseData {
+            error: Some("failed".to_string()),
+            ..ResponseData::default()
+        });
+        app.open_save_response();
+        assert!(app.save_response_dialog.is_none());
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("tidak bisa disimpan")
+        );
     }
 
     #[test]

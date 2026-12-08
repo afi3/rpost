@@ -180,6 +180,7 @@ pub async fn execute(client: &Client, spec: RequestSpec) -> ResponseData {
         size_bytes: bytes.len(),
         truncated,
         rendered: view.rendered,
+        raw_body: bytes,
         is_json: view.is_json,
         is_binary: view.is_binary,
         headers,
@@ -690,6 +691,7 @@ mod tests {
         assert!(data.error.is_none());
         assert!(data.is_json);
         assert!(data.rendered.contains("\"a\": 1"));
+        assert_eq!(data.raw_body, b"{\"a\":1}");
         assert!(data.headers.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("content-type") && value == "application/json"
         }));
