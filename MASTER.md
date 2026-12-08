@@ -24,7 +24,7 @@ Dokumen ini adalah **sumber kebenaran tunggal**. Jika implementasi bertentangan 
 - Navigasi keyboard penuh, ditambah klik, scroll, dan drag tab dengan mouse.
 - Export request aktif menjadi perintah curl dan menyalinnya ke clipboard terminal via OSC52.
 - Penanda tab dirty, konfirmasi tutup/keluar, dan duplikasi tab.
-- Distribusi rilis `v0.1.0` dengan installer `curl` untuk Linux x86_64 dan macOS universal.
+- Distribusi rilis `v0.1.1` dengan installer `curl` untuk Linux x86_64/ARM64 dan macOS universal.
 - Session restore: tab, builder yang belum disimpan, tab aktif, expanded group, filter group, dan query sidebar dipulihkan saat start.
 - Riwayat request: 100 entri terakhir, overlay `H`, buka entri ke tab baru, dan hapus entri.
 - Copy URL/body/response via OSC52 dan overlay bantuan `?`.
@@ -47,7 +47,7 @@ Versi di bawah adalah versi crates.io per 2026-12-06 dan sudah dicek saling komp
 ```toml
 [package]
 name = "rpost"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 
@@ -832,9 +832,9 @@ cargo test
 - Workflow rilis memakai asset:
 
 ```text
-rpost-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-rpost-v0.1.0-aarch64-unknown-linux-gnu.tar.gz
-rpost-v0.1.0-universal-apple-darwin.tar.gz
+rpost-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
+rpost-v0.1.1-aarch64-unknown-linux-gnu.tar.gz
+rpost-v0.1.1-universal-apple-darwin.tar.gz
 checksums.txt
 ```
 
@@ -894,8 +894,8 @@ CI menjalankan urutan yang sama di `.github/workflows/ci.yml`.
 Rilis dibuat dengan tag `v*`:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 `.github/workflows/release.yml` membangun:
@@ -939,7 +939,7 @@ git push origin v0.1.0
 - [ ] `Ctrl+F` memformat JSON body valid dan menolak JSON invalid/kosong tanpa mengubah isi.
 - [ ] `?` menampilkan overlay bantuan dan bisa ditutup dengan `Esc`/`?`.
 - [ ] CI menjalankan fmt, clippy, test, dan build.
-- [ ] Tag `v0.1.0` menghasilkan release Linux x86_64 + macOS universal + `checksums.txt`.
+- [ ] Tag `v0.1.1` menghasilkan release Linux x86_64 + ARM64 + macOS universal + `checksums.txt`.
 - [ ] `curl -fsSL .../install.sh | sh` memasang `rp` ke `~/.local/bin` setelah verifikasi checksum.
 
 
@@ -947,7 +947,7 @@ git push origin v0.1.0
 
 ## 13. Distribusi
 
-- Versi rilis: `0.1.0`; tag: `v0.1.0`.
+- Versi rilis: `0.1.1`; tag: `v0.1.1`.
 - Installer: `install.sh` di root repo.
 - Mendukung:
   - Linux x86_64, asset `x86_64-unknown-linux-gnu` (glibc 2.35+).
@@ -956,5 +956,5 @@ git push origin v0.1.0
 - Default install dir: `$HOME/.local/bin`; override `RP_INSTALL_DIR`.
 - Override versi: `RP_VERSION`; override base URL (mirror/testing): `RP_BASE_URL`.
 - Installer mengunduh tarball + `checksums.txt`, memverifikasi SHA-256, lalu `install -m 0755`.
-- Installer dari `main` mengambil tag terbaru via GitHub API; fallback ke `0.1.0`.
+- Installer dari `main` mengambil tag terbaru via GitHub API; fallback ke `0.1.1`.
 - Release workflow: `.github/workflows/release.yml`, trigger tag `v*`, permission `contents: write`.
