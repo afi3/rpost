@@ -45,6 +45,12 @@ pub enum SidebarRow {
 }
 
 #[derive(Debug, Clone)]
+enum SidebarDrag {
+    Group(String),
+    Collection(usize),
+}
+
+#[derive(Debug, Clone)]
 pub struct TableHit {
     pub area: Rect,
     pub section: RequestSection,
@@ -603,6 +609,7 @@ pub struct App {
     next_tab_id: u64,
     next_history_id: u64,
     drag_tab: Option<usize>,
+    drag_sidebar: Option<SidebarDrag>,
     pub hit: HitAreas,
 }
 
@@ -651,6 +658,7 @@ impl App {
             next_tab_id: 1,
             next_history_id: 1,
             drag_tab: None,
+            drag_sidebar: None,
             hit: HitAreas::default(),
         };
         app.select_first_sidebar_row();
@@ -1173,13 +1181,21 @@ impl App {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.drag_tab = None;
+                self.drag_sidebar = None;
                 self.commit_active_edit();
                 self.handle_click(mouse.column, mouse.row);
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                self.handle_tab_drag(mouse.column, mouse.row)
+                if self.drag_tab.is_some() {
+                    self.handle_tab_drag(mouse.column, mouse.row);
+                } else {
+                    self.handle_sidebar_drag(mouse.column, mouse.row);
+                }
             }
-            MouseEventKind::Up(MouseButton::Left) => self.drag_tab = None,
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.drag_tab = None;
+                self.drag_sidebar = None;
+            }
             MouseEventKind::ScrollUp => self.handle_wheel(mouse.column, mouse.row, -1),
             MouseEventKind::ScrollDown => self.handle_wheel(mouse.column, mouse.row, 1),
             _ => {}
@@ -1204,6 +1220,39 @@ impl App {
         }
     }
 
+    fn handle_sidebar_drag(&mut self, column: u16, row: u16) {
+        let Some(drag) = self.drag_sidebar.clone() else {
+            return;
+        };
+        let position = Position { x: column, y: row };
+        let Some((_, index)) = self
+            .hit
+            .sidebar_rows
+            .iter()
+            .find(|(rect, _)| rect.contains(position))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(target) = self.sidebar_rows().get(index).cloned() else {
+            return;
+        };
+        match (drag, target) {
+            (SidebarDrag::Group(source), SidebarRow::Group(target)) if source != target => {
+                self.move_group_to(&source, &target);
+            }
+            (SidebarDrag::Collection(source), SidebarRow::Collection(target))
+                if source != target =>
+            {
+                self.move_collection_to(source, target);
+                if let Some(SidebarRow::Collection(index)) = self.selected_sidebar_row() {
+                    self.drag_sidebar = Some(SidebarDrag::Collection(index));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn commit_active_edit(&mut self) {
         if let PaneMode::Editing(target) = self.pane().mode {
             self.pane_mut().commit_edit(target);
@@ -1224,8 +1273,14 @@ impl App {
             *self.sidebar_state.selected_mut() = Some(index);
             if let Some(tree_row) = self.sidebar_rows().get(index).cloned() {
                 match tree_row {
-                    SidebarRow::Group(group) => self.toggle_group(&group),
-                    SidebarRow::Collection(collection) => self.open_collection(collection),
+                    SidebarRow::Group(group) => {
+                        self.drag_sidebar = Some(SidebarDrag::Group(group.clone()));
+                        self.toggle_group(&group);
+                    }
+                    SidebarRow::Collection(collection) => {
+                        self.drag_sidebar = Some(SidebarDrag::Collection(collection));
+                        self.open_collection(collection);
+                    }
                 }
             }
             return;
@@ -2792,6 +2847,82 @@ impl App {
         }
     }
 
+    fn move_group_to(&mut self, source: &str, target: &str) {
+        if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
+            self.status = Some(StatusMessage::info(
+                "Hapus filter pencarian untuk menggeser group",
+            ));
+            return;
+        }
+        self.groups = self.all_groups();
+        let Some(from) = self.groups.iter().position(|group| group == source) else {
+            return;
+        };
+        let Some(to) = self.groups.iter().position(|group| group == target) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let group = self.groups.remove(from);
+        self.groups.insert(to, group);
+        self.persist(Some(format!("Group digeser: {source}")));
+        self.select_group_row(source);
+    }
+
+    fn move_collection_to(&mut self, source: usize, target: usize) {
+        if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
+            self.status = Some(StatusMessage::info(
+                "Hapus filter pencarian untuk menggeser collection",
+            ));
+            return;
+        }
+        let Some(source_collection) = self.collections.get(source) else {
+            return;
+        };
+        let Some(target_collection) = self.collections.get(target) else {
+            return;
+        };
+        if source_collection.group != target_collection.group {
+            return;
+        }
+        let group = source_collection.group.clone();
+        let dragged_name = source_collection.name.clone();
+        let indices: Vec<usize> = self
+            .collections
+            .iter()
+            .enumerate()
+            .filter(|(_, collection)| collection.group == group)
+            .map(|(index, _)| index)
+            .collect();
+        let Some(from) = indices.iter().position(|&index| index == source) else {
+            return;
+        };
+        let Some(to) = indices.iter().position(|&index| index == target) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let mut items: Vec<Collection> = indices
+            .iter()
+            .filter_map(|&index| self.collections.get(index).cloned())
+            .collect();
+        let item = items.remove(from);
+        items.insert(to, item);
+        for (slot, item) in indices.into_iter().zip(items) {
+            self.collections[slot] = item;
+        }
+        self.persist(Some(format!("Collection digeser: {dragged_name}")));
+        if let Some(index) = self
+            .collections
+            .iter()
+            .position(|collection| collection.name == dragged_name)
+        {
+            self.select_collection_visible(index);
+        }
+    }
+
     fn sort_group_collections(&mut self, group: &str) {
         if !self.sidebar_query.trim().is_empty() || self.sidebar_input.is_some() {
             self.status = Some(StatusMessage::info(
@@ -3309,6 +3440,7 @@ RESPONSE
 MOUSE
   Klik             Fokus/aksi pada elemen
   Drag tab         Geser urutan tab
+  Drag sidebar     Geser urutan collection/group
   Wheel            Scroll sidebar/tabel/body/response
 ";
 
@@ -3943,6 +4075,63 @@ mod tests {
         assert_eq!(app.collections[0].name, "Gamma");
         assert!(app.status.as_ref().unwrap().text.contains("Hapus filter"));
 
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn move_group_to_inserts_at_target_position() {
+        let path = temp_path("move-group-to");
+        let mut app = App::new(
+            path.clone(),
+            Vec::new(),
+            vec!["Alpha".to_string(), "Beta".to_string(), "Gamma".to_string()],
+            None,
+        );
+        app.move_group_to("Alpha", "Gamma");
+        assert_eq!(
+            app.all_groups(),
+            vec!["Beta".to_string(), "Gamma".to_string(), "Alpha".to_string()]
+        );
+        let loaded = storage::load(&path);
+        assert_eq!(
+            loaded.groups,
+            vec!["Beta".to_string(), "Gamma".to_string(), "Alpha".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn move_collection_to_inserts_within_group_and_keeps_selection() {
+        let path = temp_path("move-collection-to");
+        let mut app = App::new(
+            path.clone(),
+            vec![
+                collection("Alpha", "Demo"),
+                collection("Beta", "Demo"),
+                collection("Gamma", "Demo"),
+                collection("Other", "Other"),
+            ],
+            vec!["Demo".to_string(), "Other".to_string()],
+            None,
+        );
+        app.move_collection_to(0, 2);
+        assert_eq!(
+            app.collections
+                .iter()
+                .map(|collection| collection.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Beta", "Gamma", "Alpha", "Other"]
+        );
+        assert_eq!(app.selected_sidebar_row(), Some(SidebarRow::Collection(2)));
+        let loaded = storage::load(&path);
+        assert_eq!(
+            loaded
+                .collections
+                .iter()
+                .map(|collection| collection.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Beta", "Gamma", "Alpha", "Other"]
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -1678,6 +1678,100 @@ mod tests {
         assert!(!text.contains("https://alpha.example"));
     }
 
+    fn sidebar_rect(app: &App, row: usize) -> ratatui::layout::Rect {
+        app.hit
+            .sidebar_rows
+            .iter()
+            .find(|(_, index)| *index == row)
+            .expect("sidebar row")
+            .0
+    }
+
+    fn mouse_event(kind: MouseEventKind, rect: ratatui::layout::Rect) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: rect.x + rect.width / 2,
+            row: rect.y + rect.height / 2,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn mouse_drag_reorders_collections() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            vec![
+                Collection {
+                    name: "Alpha".to_string(),
+                    group: "Demo".to_string(),
+                    method: Method::Get,
+                    url: "https://alpha.example".to_string(),
+                    params: Vec::new(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    updated_at: 0,
+                },
+                Collection {
+                    name: "Beta".to_string(),
+                    group: "Demo".to_string(),
+                    method: Method::Get,
+                    url: "https://beta.example".to_string(),
+                    params: Vec::new(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    updated_at: 0,
+                },
+                Collection {
+                    name: "Gamma".to_string(),
+                    group: "Demo".to_string(),
+                    method: Method::Get,
+                    url: "https://gamma.example".to_string(),
+                    params: Vec::new(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                    updated_at: 0,
+                },
+            ],
+            vec!["Demo".to_string()],
+            None,
+        );
+        let _ = render_text(&mut app, 120, 34);
+        let source = sidebar_rect(&app, 1);
+        let target = sidebar_rect(&app, 3);
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), source));
+        app.handle_mouse(mouse_event(MouseEventKind::Drag(MouseButton::Left), target));
+        app.handle_mouse(mouse_event(MouseEventKind::Up(MouseButton::Left), target));
+
+        assert_eq!(
+            app.collections
+                .iter()
+                .map(|collection| collection.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Beta", "Gamma", "Alpha"]
+        );
+    }
+
+    #[test]
+    fn mouse_drag_reorders_groups() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            Vec::new(),
+            vec!["Alpha".to_string(), "Beta".to_string()],
+            None,
+        );
+        let _ = render_text(&mut app, 120, 34);
+        let source = sidebar_rect(&app, 0);
+        let target = sidebar_rect(&app, 1);
+        app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), source));
+        app.handle_mouse(mouse_event(MouseEventKind::Drag(MouseButton::Left), target));
+        app.handle_mouse(mouse_event(MouseEventKind::Up(MouseButton::Left), target));
+
+        assert_eq!(
+            app.all_groups(),
+            vec!["Beta".to_string(), "Alpha".to_string()]
+        );
+    }
+
     #[test]
     fn mouse_drag_reorders_tabs() {
         let mut app = App::new(
