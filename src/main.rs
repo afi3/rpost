@@ -1,4 +1,5 @@
 mod app;
+mod cli;
 mod curl;
 mod http;
 mod model;
@@ -9,6 +10,7 @@ mod ui;
 use std::time::Duration;
 
 use std::io::stdout;
+use std::process;
 
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -23,6 +25,21 @@ use crate::app::App;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    match cli::parse(std::env::args().skip(1)) {
+        Ok(cli::Action::Version) => {
+            println!("rpost {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Ok(cli::Action::Help) => {
+            println!("{}", cli::HELP);
+            return Ok(());
+        }
+        Ok(cli::Action::Run) => {}
+        Err(err) => {
+            eprintln!("{err}");
+            process::exit(2)
+        }
+    }
     let client = http::build_client()?;
     let store_path = storage::default_path();
     let loaded = storage::load(&store_path);
