@@ -758,12 +758,16 @@ Mouse aktif setelah terminal init; capture dimatikan saat keluar/panic.
 
 ### 8.1 Resolusi path (deterministik)
 
-1. `RP_CONFIG` — path file penuh.
-2. `XDG_CONFIG_HOME` → `<XDG_CONFIG_HOME>/rpost/collections.json`.
-3. `HOME` → `<HOME>/.config/rpost/collections.json`.
-4. Fallback → `./collections.json`.
+1. Argumen CLI `--config PATH` — path file penuh.
+2. `RP_CONFIG` — path file penuh.
+3. `XDG_CONFIG_HOME` → `<XDG_CONFIG_HOME>/rpost/collections.json`.
+4. `HOME` → `<HOME>/.config/rpost/collections.json`.
+5. Fallback → `./collections.json`.
 
-Fungsi resolusi pure dan menerima ketiga nilai sebagai parameter.
+- CLI hanya menerima bentuk `--config PATH`; `--config=PATH` tidak didukung.
+- `--config` tanpa value → error exit `2`, sebelum client/terminal dibuat.
+- Tanpa `--config`, `storage::resolve_path` menerima `RP_CONFIG`, `XDG_CONFIG_HOME`, dan `HOME` sebagai parameter pure.
+- `session.json`, `history.json`, dan `settings.json` memakai direktori yang sama dengan collections yang dipilih.
 
 ### 8.2 Schema
 

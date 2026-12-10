@@ -25,23 +25,27 @@ use crate::app::App;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    match cli::parse(std::env::args().skip(1)) {
-        Ok(cli::Action::Version) => {
+    let action = match cli::parse(std::env::args().skip(1)) {
+        Ok(action) => action,
+        Err(err) => {
+            eprintln!("{err}");
+            process::exit(2);
+        }
+    };
+
+    let store_path = match action {
+        cli::Action::Version => {
             println!("rpost {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Ok(cli::Action::Help) => {
+        cli::Action::Help => {
             println!("{}", cli::HELP);
             return Ok(());
         }
-        Ok(cli::Action::Run) => {}
-        Err(err) => {
-            eprintln!("{err}");
-            process::exit(2)
-        }
-    }
+        cli::Action::Run => storage::default_path(),
+        cli::Action::Config(path) => path,
+    };
     let client = http::build_client()?;
-    let store_path = storage::default_path();
     let loaded = storage::load(&store_path);
     let loaded_session = storage::load_session(&storage::session_path(&store_path));
     let loaded_history = storage::load_history(&storage::history_path(&store_path));

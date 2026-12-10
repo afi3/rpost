@@ -100,6 +100,17 @@ cargo run
 
 Hanya ada satu binary: `rp`.
 
+CLI yang tersedia:
+
+```sh
+rp                 # TUI
+rp --version       # versi (alias -V)
+rp --help          # bantuan (alias -h)
+rp --config PATH   # override path collections.json
+```
+
+`--config` hanya menerima bentuk dua argumen (`--config PATH`), bukan `--config=PATH`.
+
 ## Konfigurasi dan file data
 
 Default (macOS/Linux):
@@ -113,10 +124,11 @@ Default (macOS/Linux):
 
 Urutan resolusi:
 
-1. `RP_CONFIG` — path file collections.
-2. `XDG_CONFIG_HOME` → `<XDG_CONFIG_HOME>/rpost/collections.json`.
-3. `HOME` → `<HOME>/.config/rpost/collections.json`.
-4. Fallback → `./collections.json`.
+1. Argumen CLI `--config PATH`.
+2. `RP_CONFIG` — path file collections.
+3. `XDG_CONFIG_HOME` → `<XDG_CONFIG_HOME>/rpost/collections.json`.
+4. `HOME` → `<HOME>/.config/rpost/collections.json`.
+5. Fallback → `./collections.json`.
 
 `session.json`, `history.json`, dan `settings.json` selalu berada di direktori yang sama dengan file collections.
 
@@ -133,8 +145,11 @@ Default 30 detik; nilai valid 1–3600 detik. `RP_TIMEOUT_SECS` mengoverride nil
 Contoh:
 
 ```sh
+rp --config /tmp/rpost/collections.json
 RP_CONFIG=/tmp/rpost/collections.json rp
 ```
+
+Dengan `--config`, `session.json`, `history.json`, dan `settings.json` dibuat di direktori yang sama. Session ditulis saat aplikasi keluar normal (`q` atau `Ctrl+C`), bukan saat aplikasi masih berjalan.
 
 Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backup menjadi `*.corrupt-<epoch_ms>` dan aplikasi mulai dengan state kosong + banner error.
 
