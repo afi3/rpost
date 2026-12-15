@@ -453,6 +453,7 @@ Warna:
 | Fokus | Kunci | Aksi |
 |---|---|---|
 | Sidebar | `Up`/`Down`, `j`/`k` | Pindah item |
+| Sidebar | `Ctrl+U` / `Ctrl+D` | Pindah halaman 10 baris |
 | Sidebar | `Enter` / `Space` | Group: buka/lipat. Collection: buka/reuse tab |
 | Sidebar | `Left`/`Right`, `h`/`l` | Group: lipat/buka. `Left` pada collection: pilih parent group |
 | Sidebar | `/` | Cari collection berdasarkan nama/URL/method/group |
@@ -962,7 +963,7 @@ cargo test
 |---|---|
 | `storage` | Round-trip + group + body_mode; file hilang; file korup → backup; path resolution; legacy file tanpa group → `General`; empty-key rows dibuang; tidak ada `.tmp`; session/history/settings round-trip, missing, dan korup → backup |
 | `http` | Params encoding/urutan; default/override `Content-Type`; validasi JSON; GET body diabaikan; format JSON/teks/binary; cap pretty; truncation; parsing timeout; multipart text/file; error format/file |
-| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; auth Basic/Bearer/API key; body mode toggle; settings save/trim; import Postman; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
+| `app` | Buka koleksi membuat/reuse tab; close tab menyisakan satu pane; close other tabs; reorder tab; reorder baris params/headers; reorder/sort collection dalam group; sidebar paging; tree row group/collection; collapse/expand; group kosong; filter group; simpan/pindah group; rename/duplikasi collection; format JSON body valid/invalid; auth Basic/Bearer/API key; body mode toggle; settings save/trim; import Postman; overwrite confirm; import membuat tab; restore session tab/state; nama koleksi hilang → dirty; history load/delete/clear-all/filter/status |
 | `curl` | Import: `-X` termasuk HEAD/OPTIONS, `-I/--head`, `-H`, `-d`, `--json`, `-G`, `-u`, `-F`, `-T`, kutip/escape, line continuation, body JSON multi-baris, `@file` data ditolak. Export: params, header dedup, default Content-Type, `-F`, `--data-raw`, shell quoting |
 | `ui` | Warna status; format ukuran/waktu/usia; render label URL; render tab; error body; min-size; klik URL/tab/sidebar/sel tabel; drag tab/sidebar; wheel response; help/history/auth/settings/save-response overlay; clear-history confirm; rename collection; JSON highlight spans |
 | `app` | Copy target URL/body/response/headers; header view; search match/navigation; dirty tracking; duplicate/close/quit confirmation; scroll help; export dialog |
@@ -1002,6 +1003,7 @@ checksums.txt
 | Search | `/` → ketik → Enter → `n/N`; status `1/N` |
 | Tab safety | Edit → judul `*`; `x`/`q` meminta konfirmasi; `D` menduplikasi tab |
 | Sidebar search | `/` → `beta` → Enter → hanya Beta; Esc → semua group kembali |
+| Sidebar paging | `Ctrl+D` → turun 10 baris; `Ctrl+U` → naik 10 baris; tetap di batas |
 | Group manage | `r` rename → semua collection pindah nama; `d` pada group kosong → konfirmasi hapus |
 | Rename collection | `r` pada collection → nama baru → tab terbuka ikut berubah; nama duplikat ditolak |
 | Duplicate collection | `c` → `<nama> (copy)` tampil dan tersimpan; `c` lagi menghasilkan suffix berikutnya |
@@ -1063,6 +1065,7 @@ git push origin v0.1.3
 - [ ] Keempat perintah §10.1 lulus.
 - [ ] Tepat satu binary: `rp`.
 - [ ] Sidebar berbentuk pohon group → collection; `Enter`/`←`/`→` membuka dan melipat group.
+- [ ] `Ctrl+U`/`Ctrl+D` menggeser selection sidebar 10 baris dan tidak melewati batas.
 - [ ] Group kosong (termasuk group baru) tetap tampil dengan count `(0)` dan bertahan setelah restart.
 - [ ] Filter `[`/`]` menyertakan group kosong.
 - [ ] `g` di Sidebar memindahkan koleksi ke group yang dipilih atau group baru tanpa membuka tab.

@@ -27,6 +27,7 @@ use crate::model::{
 use crate::storage::{self, Session, SessionPane};
 
 const MAX_SAVE_NAME: usize = 80;
+const SIDEBAR_PAGE: isize = 10;
 
 pub struct SaveDialog {
     pub name: Input,
@@ -1733,6 +1734,12 @@ impl App {
                     if let Some(SidebarRow::Group(group)) = self.selected_sidebar_row() {
                         self.expand_group(&group);
                     }
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.page_sidebar(true)
+                }
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.page_sidebar(false)
                 }
                 KeyCode::Char('d') => match self.selected_sidebar_row() {
                     Some(SidebarRow::Collection(index)) => self.confirm_delete(index),
@@ -3795,6 +3802,11 @@ impl App {
         self.select_collection_visible(other);
     }
 
+    fn page_sidebar(&mut self, up: bool) {
+        let delta = if up { -SIDEBAR_PAGE } else { SIDEBAR_PAGE };
+        self.move_sidebar(delta)
+    }
+
     fn move_sidebar(&mut self, delta: isize) {
         let len = self.sidebar_rows().len();
         if len == 0 {
@@ -4163,6 +4175,7 @@ GLOBAL
   y                Copy URL/body/response sesuai fokus
 
 SIDEBAR
+  Ctrl+U/Ctrl+D    Pindah halaman
   Up/Down, j/k     Pindah baris pohon
   Shift+Up/Down    Geser urutan collection/group
   Enter / Space    Buka/lipat group; buka collection
@@ -5997,6 +6010,49 @@ mod tests {
         assert_eq!(app.pane().method, Method::Post);
         assert_eq!(app.pane().url.value(), "https://x.test");
         assert_eq!(app.pane().body_text(), "a=1");
+    }
+
+    #[test]
+    fn sidebar_page_move_ten_rows_and_clamps() {
+        let mut app = App::new(
+            PathBuf::from("/tmp/rpost-unused.json"),
+            (0..25)
+                .map(|index| collection(&format!("Item {index:02}"), "Demo"))
+                .collect(),
+            vec!["Demo".to_string()],
+            None,
+        );
+
+        *app.sidebar_state.selected_mut() = Some(0);
+
+        app.page_sidebar(false);
+        assert_eq!(app.sidebar_state.selected(), Some(10));
+
+        app.page_sidebar(false);
+        assert_eq!(app.sidebar_state.selected(), Some(20));
+
+        app.page_sidebar(false);
+        assert_eq!(
+            app.sidebar_state.selected(),
+            Some(app.sidebar_rows().len() - 1)
+        );
+
+        app.page_sidebar(true);
+        assert_eq!(app.sidebar_state.selected(), Some(15));
+    }
+
+    #[test]
+    fn sidebar_page_handles_empty_sidebar() {
+        let mut app = app();
+
+        assert!(app.sidebar_rows().is_empty());
+        assert_eq!(app.sidebar_state.selected(), None);
+
+        app.page_sidebar(true);
+        assert_eq!(app.sidebar_state.selected(), None);
+
+        app.page_sidebar(false);
+        assert_eq!(app.sidebar_state.selected(), None);
     }
 
     fn history_entry(id: u64) -> HistoryEntry {

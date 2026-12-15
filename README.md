@@ -194,6 +194,7 @@ Semua file ditulis atomik (`*.tmp` → `sync` → `rename`). File korup di-backu
 | Kunci | Aksi |
 |---|---|
 | `Up/Down`, `j/k` | Pindah baris |
+| `Ctrl+U` / `Ctrl+D` | Pindah halaman (10 baris) |
 | `Enter` / `Space` | Buka/lipat group; buka collection |
 | `Left/Right`, `h/l` | Lipat/buka group |
 | `/` | Cari collection |
